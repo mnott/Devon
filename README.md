@@ -56,8 +56,11 @@ Claude clones, builds, configures `~/.claude.json`, and enables the MCP server.
 ### Option 2: Setup wizard
 
 ```bash
-npx @tekmidian/devon setup
+npm i -g https://github.com/mnott/Devon/releases/latest/download/devon.tgz
+devon setup
 ```
+
+Update: `pai update --package @tekmidian/devon`. The npm registry is no longer updated; releases come from GitHub.
 
 Interactive CLI that checks prerequisites, configures `~/.claude.json`, and enables the server.
 
