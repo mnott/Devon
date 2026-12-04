@@ -1,0 +1,202 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, statSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { SqliteMailStore } from "./sqlite-store.js";
+import { FakeEmbedder } from "./fake-embedder.js";
+import { OllamaEmbedder } from "./embedder.js";
+import { searchMail, mailStatus } from "./search.js";
+import { chunkText, cleanBody, textQuality } from "./chunker.js";
+import { classifyKind } from "./kind.js";
+import { loadMailConfig, saveMailConfig, openStore } from "./config.js";
+import type { MailChunkInput, MailKind, MailRecord } from "./types.js";
+
+const emb = new FakeEmbedder(64);
+const tmp = (): string => mkdtempSync(join(tmpdir(), "devon-mail-"));
+
+const mk = (id: string, o: Partial<MailRecord> = {}): MailRecord => ({
+  id, db: "Mail", dtUuid: `UUID-${id}`, date: "2026-01-10", subject: `subject ${id}`, fromAddr: "alice@acme.com", fromName: "Alice",
+  to: ["bob@example.org"], cc: [], threadId: "", kind: "person", ...o,
+});
+
+async function put(s: SqliteMailStore, m: MailRecord, texts: string[], embed = true): Promise<void> {
+  await s.upsertMail(m);
+  const vecs = embed ? await emb.embed(texts) : texts.map(() => null);
+  const chunks: MailChunkInput[] = texts.map((text, seq) => ({ mailId: m.id, seq, text, source: "body", vec: vecs[seq], model: vecs[seq] ? emb.model : "" }));
+  await s.replaceChunks(m.id, chunks);
+}
+
+async function fixture(): Promise<{ s: SqliteMailStore; dir: string }> {
+  const dir = tmp();
+  const s = new SqliteMailStore(join(dir, "i.db"), 64);
+  await s.init();
+  await put(s, mk("m1", { subject: "Quarterly budget review" }), ["the quarterly budget review meeting covers spending and forecasts"]);
+  await put(s, mk("m2", { subject: "Lunch plans", fromAddr: "carol@other.net", fromName: "Carol", to: ["alice@acme.com"], date: "2025-06-01", kind: "broadcast" }), ["lets get pizza for lunch on friday"]);
+  await put(s, mk("m3", { subject: "Holiday photos", fromAddr: "dave@acme.com", fromName: "Dave", date: "2024-03-03", kind: "list" }), ["attached are the photos from our holiday at the beach"]);
+  return { s, dir };
+}
+
+test("upsert, chunks, hasMail, missingIds", async () => {
+  const { s, dir } = await fixture();
+  assert.equal(await s.hasMail("m1"), true);
+  assert.equal(await s.hasMail("zz"), false);
+  assert.deepEqual(await s.missingIds(["m1", "x", "m3", "y"]), ["x", "y"]);
+  await s.upsertMail(mk("m1", { subject: "changed" })); // keeps chunks
+  const st = await s.status(emb.model);
+  assert.equal(st.mails, 3);
+  assert.equal(st.chunks, 3);
+  await s.close(); rmSync(dir, { recursive: true });
+});
+
+test("hybrid search ranks keyword+semantic match first", async () => {
+  const { s, dir } = await fixture();
+  const r = await searchMail(s, emb, { query: "quarterly budget forecasts", limit: 3 });
+  assert.equal(r.degraded, undefined);
+  assert.equal(r.hits[0].mailId, "m1");
+  assert.equal(r.hits[0].link, "x-devonthink-item://UUID-m1");
+  assert.ok(r.hits[0].snippet.includes("budget"));
+  const k = await s.search("pizza", null, {}, 5);
+  assert.deepEqual(k.map((h) => h.mailId), ["m2"]);
+  await s.search('"foo" AND (bar OR ) * NEAR(', null, {}, 5); // hostile query must not throw
+  await s.close(); rmSync(dir, { recursive: true });
+});
+
+test("filters person/company/since/addresses/kinds", async () => {
+  const { s, dir } = await fixture();
+  const qv = (await emb.embed(["the"]))[0];
+  const ids = async (f: object) => (await s.search("the", qv, f, 10)).map((h) => h.mailId).sort();
+  assert.deepEqual(await ids({ person: "carol" }), ["m2"]);
+  assert.deepEqual(await ids({ person: "BOB" }), ["m1", "m3"]);
+  assert.deepEqual(await ids({ company: "acme.com" }), ["m1", "m2", "m3"]);
+  assert.deepEqual(await ids({ company: "other.net" }), ["m2"]);
+  assert.deepEqual(await ids({ since: "2025-01-01" }), ["m1", "m2"]);
+  assert.deepEqual(await ids({ addresses: ["dave@acme.com"] }), ["m3"]);
+  assert.deepEqual(await ids({ kinds: ["list" as MailKind] }), ["m3"]);
+  assert.equal((await s.byAddress("alice@acme.com", {})).length, 2);
+  assert.equal((await s.byAddress("alice@acme.com", { since: "2026-01-01" })).length, 1);
+  await s.close(); rmSync(dir, { recursive: true });
+});
+
+test("status counts, modelMismatch, chunksToEmbed, setVector, state", async () => {
+  const { s, dir } = await fixture();
+  await put(s, mk("m4"), ["no vector yet"], false);
+  await s.upsertMail(mk("m5"));
+  let st = await s.status(emb.model);
+  assert.equal(st.embeddedChunks, 3);
+  assert.equal(st.missingChunks, 1);
+  assert.equal(st.mailsWithoutChunks, 1);
+  assert.equal(st.modelMismatch, false);
+  assert.equal(st.byKind.person, 3);
+  assert.equal(st.oldest, "2024-03-03");
+  assert.equal(st.newest, "2026-01-10");
+  assert.equal(st.byDb.Mail, 5);
+  assert.equal((await s.status("other-model")).modelMismatch, true);
+  const todo = await s.chunksToEmbed(10);
+  assert.deepEqual(todo.map((t) => `${t.mailId}:${t.seq}`), ["m4:0"]);
+  assert.equal((await s.chunksToEmbed(10, "other-model")).length, 4);
+  await s.setVector("m4", 0, (await emb.embed(["x"]))[0], emb.model);
+  st = await s.status(emb.model);
+  assert.equal(st.missingChunks, 0);
+  await s.setState("ckpt:Mail", "42");
+  assert.equal(await s.getState("ckpt:Mail"), "42");
+  assert.equal(await s.getState("nope"), undefined);
+  await s.close(); rmSync(dir, { recursive: true });
+});
+
+test("export/import roundtrip keeps vectors", async () => {
+  const { s, dir } = await fixture();
+  const d2 = tmp();
+  const t = new SqliteMailStore(join(d2, "t.db"), 64);
+  await t.init();
+  let after = "";
+  for (;;) {
+    const page = await s.exportPage(after, 2);
+    if (!page.mails.length) break;
+    await t.importPage(page);
+    after = page.mails[page.mails.length - 1].id;
+  }
+  const a = await s.exportPage("", 10);
+  const b = await t.exportPage("", 10);
+  assert.deepEqual(b.mails, a.mails);
+  assert.equal(b.chunks.length, 3);
+  assert.deepEqual(Array.from(b.chunks[0].vec!), Array.from(a.chunks[0].vec!));
+  assert.equal(b.chunks[0].model, emb.model);
+  assert.equal((await t.search("pizza", null, {}, 3))[0].mailId, "m2");
+  await s.close(); await t.close(); rmSync(dir, { recursive: true }); rmSync(d2, { recursive: true });
+});
+
+test("embedder failure degrades to keyword-only", async () => {
+  const { s, dir } = await fixture();
+  const bad = new OllamaEmbedder({ url: "http://127.0.0.1:9", model: "snowflake-arctic-embed", dim: 64 }, 2000);
+  const r = await searchMail(s, bad, { query: "pizza" });
+  assert.match(r.degraded ?? "", /unreachable/);
+  assert.equal(r.hits[0].mailId, "m2");
+  assert.equal((await mailStatus(s, bad)).mails, 3);
+  await s.close(); rmSync(dir, { recursive: true });
+});
+
+test("chunker: cleanBody, chunkText, quality gate", () => {
+  const body = "Hello Bob,\n\nplease see below.\n\n> quoted line\nOn Mon, Jan 5, 2026 at 10:00 Alice <a@b.c> wrote:\n> older\n";
+  assert.equal(cleanBody(body), "Hello Bob,\n\nplease see below.");
+  assert.equal(cleanBody("text   with\u0000  spaces\n-- \nSig Name"), "text with spaces");
+  const long = Array.from({ length: 80 }, (_, i) => `Sentence number ${i} is here.`).join(" ");
+  const ch = chunkText(long, { max: 300, overlap: 50 });
+  assert.ok(ch.length > 5);
+  assert.ok(ch.every((c) => c.length <= 360));
+  assert.deepEqual(chunkText("short text"), ["short text"]);
+  assert.deepEqual(chunkText("   "), []);
+  assert.equal(textQuality("�".repeat(10) + "abc").ok, false);
+  assert.equal(textQuality("@@@@ #### ~~~~ !!!! ???? %%%% ^^^^ &&&& ab").ok, false);
+  assert.equal(textQuality("Ordinary sentence with words.").ok, true);
+  assert.deepEqual(chunkText("�".repeat(50) + " junk"), []);
+});
+
+test("kind classification", () => {
+  assert.equal(classifyKind({ from: "A <a@x.com>", to: ["b@y.com"], subject: "hi" }), "person");
+  assert.equal(classifyKind({ from: "a@x.com", listId: "<l.x.com>" }), "bulk");
+  assert.equal(classifyKind({ from: "a@x.com", listUnsubscribe: "<mailto:u@x.com>" }), "bulk");
+  assert.equal(classifyKind({ from: "a@x.com", precedence: "bulk" }), "bulk");
+  assert.equal(classifyKind({ from: "a@x.com", autoSubmitted: "auto-generated" }), "notification");
+  assert.equal(classifyKind({ from: "a@x.com", autoSubmitted: "no" }), "person");
+  assert.equal(classifyKind({ from: "noreply@x.com" }), "notification");
+  assert.equal(classifyKind({ from: "a@x.com", contentType: "text/calendar; method=REQUEST" }), "calendar");
+  assert.equal(classifyKind({ from: "a@x.com", subject: "Accepted: Meeting" }), "calendar");
+  assert.equal(classifyKind({ from: "a@x.com", to: ["1@a.b", "2@a.b", "3@a.b"], cc: ["4@a.b", "5@a.b"] }), "broadcast");
+});
+
+test("config: 0600 file, 0700 dir, keeps other keys, defaults, env pg override", async () => {
+  const dir = tmp();
+  const home = join(dir, "dh");
+  process.env.DEVON_HOME = home;
+  delete process.env.DEVON_MAIL_PG_URL;
+  try {
+    const d = loadMailConfig();
+    assert.equal(d.backend, "sqlite");
+    assert.equal(d.sqliteFile, join(home, "mail-index.db"));
+    assert.deepEqual(d.embedder, { url: "http://127.0.0.1:11434", model: "snowflake-arctic-embed", dim: 768 });
+    saveMailConfig({ ...d, postgresSchema: "x" });
+    assert.equal(statSync(join(home, "config.json")).mode & 0o777, 0o600);
+    assert.equal(statSync(home).mode & 0o777, 0o700);
+    const raw = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+    raw.other = 1;
+    writeFileSync(join(home, "config.json"), JSON.stringify(raw));
+    saveMailConfig({ ...d, embedder: { ...d.embedder, dim: 384 } });
+    const raw2 = JSON.parse(readFileSync(join(home, "config.json"), "utf8"));
+    assert.equal(raw2.other, 1);
+    assert.equal(loadMailConfig().embedder.dim, 384);
+    process.env.DEVON_MAIL_PG_URL = "postgres://pg.example/db";
+    const c = loadMailConfig();
+    assert.equal(c.backend, "postgres");
+    assert.equal(c.postgresUrl, "postgres://pg.example/db");
+    delete process.env.DEVON_MAIL_PG_URL;
+    const s = await openStore(loadMailConfig());
+    assert.equal(s.backend, "sqlite");
+    await s.init();
+    await s.close();
+  } finally {
+    delete process.env.DEVON_HOME;
+    delete process.env.DEVON_MAIL_PG_URL;
+    rmSync(dir, { recursive: true });
+  }
+});

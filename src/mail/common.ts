@@ -1,0 +1,111 @@
+/** mail/common.ts — pieces shared by both stores: filter SQL, row mapping, rank fusion, vector blobs. */
+import type { MailFilter, MailHit, MailKind, MailRecord } from "./types.js";
+
+const likeEsc = (s: string): string => s.toLowerCase().replace(/[\\%_]/g, (c) => `\\${c}`);
+
+/**
+ * WHERE conditions on table alias `m` (mail). `p(value)` registers a bind value and returns its placeholder
+ * (`?` for sqlite, `$n` for postgres), so values must be registered in the order they appear in the SQL.
+ */
+export function mailConds(f: MailFilter, p: (v: unknown) => string): string[] {
+  const out: string[] = [];
+  if (f.person?.trim()) {
+    const v = `%${likeEsc(f.person.trim())}%`;
+    out.push(`(${["m.from_addr", "m.from_name", "m.to_json", "m.cc_json"].map((c) => `lower(${c}) LIKE ${p(v)} ESCAPE '\\'`).join(" OR ")})`);
+  }
+  if (f.addresses?.length) {
+    const parts = f.addresses.map((a) => a.trim().toLowerCase()).filter(Boolean).map((a) => {
+      const like = `%${likeEsc(a)}%`;
+      return `(lower(m.from_addr) = ${p(a)} OR lower(m.to_json) LIKE ${p(like)} ESCAPE '\\' OR lower(m.cc_json) LIKE ${p(like)} ESCAPE '\\')`;
+    });
+    if (parts.length) out.push(`(${parts.join(" OR ")})`);
+  }
+  if (f.company?.trim()) {
+    const d = likeEsc(f.company.trim().replace(/^@/, ""));
+    const at = `%@${d}%`;
+    const sub = `%.${d}%`;
+    out.push(`(${["m.from_addr", "m.to_json", "m.cc_json"].map((c) => `lower(${c}) LIKE ${p(at)} ESCAPE '\\' OR lower(${c}) LIKE ${p(sub)} ESCAPE '\\'`).join(" OR ")})`);
+  }
+  if (f.since) out.push(`m.date >= ${p(f.since)}`);
+  if (f.kinds?.length) out.push(`m.kind IN (${f.kinds.map((k) => p(k)).join(",")})`);
+  return out;
+}
+
+export const MAIL_COLS = ["id", "db", "dt_uuid", "date", "added", "subject", "from_addr", "from_name", "to_json", "cc_json", "in_reply_to", "thread_id", "size", "kind", "dt_location", "dt_tags", "dt_label", "dt_flagged", "dt_database", "dt_meta_at", "dt_path"] as const;
+
+export function mailValues(m: MailRecord): unknown[] {
+  return [m.id, m.db, m.dtUuid, m.date, m.date, m.subject, m.fromAddr, m.fromName, JSON.stringify(m.to), JSON.stringify(m.cc), "", m.threadId, 0, m.kind, "", "[]", "", 0, m.db, "", ""];
+}
+
+function jsonList(s: unknown): string[] {
+  try {
+    const a = JSON.parse(String(s ?? "[]"));
+    return Array.isArray(a) ? a.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function rowToMail(r: Record<string, unknown>): MailRecord {
+  return {
+    id: String(r.id), db: String(r.db), dtUuid: String(r.dt_uuid), date: String(r.date), subject: String(r.subject),
+    fromAddr: String(r.from_addr), fromName: String(r.from_name), to: jsonList(r.to_json), cc: jsonList(r.cc_json),
+    threadId: String(r.thread_id), kind: String(r.kind) as MailKind,
+  };
+}
+
+export function rowToHit(r: Record<string, unknown>, snippet: string, score: number): MailHit {
+  return {
+    mailId: String(r.id), dtUuid: String(r.dt_uuid), link: `x-devonthink-item://${r.dt_uuid}`, date: String(r.date),
+    subject: String(r.subject), fromAddr: String(r.from_addr), db: String(r.db), kind: String(r.kind) as MailKind,
+    snippet: snippet.replace(/\s+/g, " ").slice(0, 300), score,
+  };
+}
+
+export const RRF_K = 60;
+
+/** Reciprocal-rank fusion over ranked lists of mail ids; returns ids by descending fused score. */
+export function rrf(lists: string[][], limit: number): { id: string; score: number }[] {
+  const score = new Map<string, number>();
+  for (const l of lists) l.forEach((id, i) => score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + i + 1)));
+  return [...score].map(([id, s]) => ({ id, score: s })).sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : 1)).slice(0, limit);
+}
+
+/** Search words usable as keyword terms (letters/digits, unique, lowercased). */
+export function queryTerms(q: string): string[] {
+  return [...new Set(q.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])].slice(0, 32);
+}
+
+export function vecToBlob(v: Float32Array): Buffer {
+  const b = Buffer.alloc(v.length * 4);
+  for (let i = 0; i < v.length; i++) b.writeFloatLE(v[i], i * 4);
+  return b;
+}
+
+export function blobToVec(b: Buffer | Uint8Array | null | undefined): Float32Array | null {
+  if (!b || b.byteLength === 0) return null;
+  const buf = Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+  const v = new Float32Array(buf.byteLength / 4);
+  for (let i = 0; i < v.length; i++) v[i] = buf.readFloatLE(i * 4);
+  return v;
+}
+
+export function cosine(a: Float32Array, b: Float32Array): number {
+  if (a.length !== b.length) return -1;
+  let d = 0, na = 0, nb = 0;
+  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; na += a[i] * a[i]; nb += b[i] * b[i]; }
+  return na && nb ? d / Math.sqrt(na * nb) : 0;
+}
+
+/** Pick the checked-in status fields common to both stores. */
+export function finishStatus(
+  base: { backend: "sqlite" | "postgres"; location: string; mails: number; chunks: number; embeddedChunks: number; mailsWithoutChunks: number; byKind: Record<string, number>; models: Record<string, number>; oldest: string; newest: string; byDb: Record<string, number> },
+  configuredModel: string,
+) {
+  return {
+    ...base,
+    missingChunks: base.chunks - base.embeddedChunks,
+    configuredModel,
+    modelMismatch: Object.keys(base.models).some((m) => m !== configuredModel),
+  };
+}
