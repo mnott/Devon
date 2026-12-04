@@ -40,7 +40,10 @@ import { listSmartRulesTool } from "./custom/list-smart-rules.js";
 import { parseEmlHeadersTool } from "./custom/parse-eml-headers.js";
 import { getColumnLayoutTool, copyColumnLayoutTool } from "./custom/column-layout.js";
 
-/** The 15 tools where Devon beats or complements the native DEVONthink MCP */
+// Mail — Devon mail index (ingest from DEVONthink, hybrid search)
+import { mailTools } from "./mail/index.js";
+
+/** The 19 tools where Devon beats or complements the native DEVONthink MCP */
 export const allTools: McpTool[] = [
   // Capture
   createFromUrlTool,
@@ -68,4 +71,7 @@ export const allTools: McpTool[] = [
   parseEmlHeadersTool,
   getColumnLayoutTool,
   copyColumnLayoutTool,
+
+  // Mail index
+  ...mailTools,
 ];
