@@ -54,12 +54,68 @@ export function rowToMail(r: Record<string, unknown>): MailRecord {
   };
 }
 
+/** to_json ([{addr,name}] or strings) as "Name <addr>, ..." (same as rolodex toList) */
+export function toList(j: unknown): string {
+  try {
+    const a = JSON.parse(String(j ?? "[]")) as unknown[];
+    return a.map((x) => {
+      if (typeof x === "string") return x;
+      const o = x as { addr?: string; name?: string };
+      return o.name && o.addr ? `${o.name} <${o.addr}>` : o.name || o.addr || "";
+    }).filter(Boolean).join(", ");
+  } catch { return ""; }
+}
+
 export function rowToHit(r: Record<string, unknown>, snippet: string, score: number): MailHit {
   return {
     mailId: String(r.id), dtUuid: String(r.dt_uuid), link: `x-devonthink-item://${r.dt_uuid}`, date: String(r.date),
-    subject: String(r.subject), fromAddr: String(r.from_addr), db: String(r.db), kind: String(r.kind) as MailKind,
+    subject: String(r.subject), fromAddr: String(r.from_addr), fromName: String(r.from_name || r.from_addr || ""), to: toList(r.to_json),
+    db: String(r.db), kind: String(r.kind) as MailKind,
     snippet: snippet.replace(/\s+/g, " ").slice(0, 300), score,
   };
+}
+
+/** Weight of the keyword share (fraction of query words found in the chunk text) in the rolodex score. */
+export const KW_WEIGHT = 0.1;
+/** Extra score for a keyword-source mail whose subject or sender address contains a query word. */
+export const META_BOOST = 0.05;
+/** Keyword-source cap: mails per AND / OR query (rolodex KEYWORD_CAP). */
+export const KEYWORD_CAP = 200;
+
+/** Query words usable as keyword terms: letters/digits, >= 3 chars, unique (rolodex keywordWords). */
+export const keywordWords = (q: string): string[] => [...new Set(q.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? [])];
+
+export function metaBoost(ws: string[], subject: string, fromAddr: string): number {
+  const s = `${subject} ${fromAddr}`.toLowerCase();
+  return ws.some((w) => s.includes(w)) ? META_BOOST : 0;
+}
+
+/** One scored chunk candidate: the joined mail row, the chunk text/source, and its cosine similarity. */
+export interface Cand { row: Record<string, unknown>; text: string; source: string; sim: number }
+
+/** rolodex score: cosine + 0.1 x keyword share + (keyword-source mails only) subject/sender boost. */
+export function rolodexScore(c: Cand, qw: string[], inKeywordSource: boolean): number {
+  const lower = c.text.toLowerCase();
+  const kw = qw.length ? qw.filter((w) => lower.includes(w)).length / qw.length : 0;
+  return c.sim + KW_WEIGHT * kw + (inKeywordSource ? metaBoost(qw, String(c.row.subject ?? ""), String(c.row.from_addr ?? "")) : 0);
+}
+
+/** Best chunk per mail, sorted by score desc then date desc, top `limit`. Attachment hits get filename "" (the store fills it). */
+export function rankCands(cands: Cand[], qw: string[], kwIds: Set<string>, limit: number, keywordOnly = false): MailHit[] {
+  const best = new Map<string, MailHit>();
+  for (const c of cands) {
+    const id = String(c.row.id);
+    if (keywordOnly && !kwIds.has(id) && !qw.some((w) => c.text.toLowerCase().includes(w))) continue; // no query vector: only literal matches
+    const score = rolodexScore(c, qw, kwIds.has(id));
+    const cur = best.get(id);
+    if (!cur || score > cur.score) {
+      const h = rowToHit(c.row, c.text, Math.round(score * 1000) / 1000);
+      const m = /^attachment:(\d+)$/.exec(c.source);
+      if (m) h.attachment = { seq: Number(m[1]), filename: "" };
+      best.set(id, h);
+    }
+  }
+  return [...best.values()].sort((x, y) => y.score - x.score || y.date.localeCompare(x.date)).slice(0, limit);
 }
 
 export const RRF_K = 60;

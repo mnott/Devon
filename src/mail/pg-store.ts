@@ -7,8 +7,8 @@
  * every connection gets search_path "<schema>, public" because the pgvector types live in public.
  */
 import pg from "pg";
-import { MAIL_COLS, finishStatus, mailConds, mailValues, queryTerms, rowToHit, rowToMail, rrf } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailRecord, MailStatus, MailStore } from "./types.js";
+import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
+import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -160,7 +160,83 @@ export class PgMailStore implements MailStore {
     await this.q("UPDATE mail_chunk SET vec = $3, model = $4, emb = $5::halfvec WHERE mail_id = $1 AND seq = $2", [mailId, seq, v, model, vec.length === EMB_DIM ? v : null]);
   }
 
-  async search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]> {
+  async search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number, opts: SearchOpts = {}): Promise<MailHit[]> {
+    return opts.ranking === "rrf" ? this.searchRrf(query, qvec, filter, limit) : this.searchRolodex(query, qvec, filter, limit);
+  }
+
+  /** ANN candidates: the k nearest chunks with their cosine (same query shape and session settings as rolodex loadChunksAnn). `exact` drops the index (selective filters). */
+  private async annCands(qvec: Float32Array, filter: MailFilter, k: number, exact: boolean): Promise<Cand[]> {
+    const params: unknown[] = [vecJson(qvec)];
+    const p = (v: unknown): string => { params.push(v); return `$${params.length}`; };
+    const conds = mailConds(filter, p);
+    const c = await this.pool.connect();
+    try {
+      await c.query("BEGIN");
+      await c.query("SET LOCAL hnsw.ef_search = 100");
+      for (const s of ["SET LOCAL hnsw.iterative_scan = relaxed_order", "SET LOCAL hnsw.max_scan_tuples = 20000"]) {
+        await c.query("SAVEPOINT s");
+        try { await c.query(s); await c.query("RELEASE SAVEPOINT s"); } catch { await c.query("ROLLBACK TO SAVEPOINT s"); } // needs pgvector >= 0.8
+      }
+      if (exact) await c.query("SET LOCAL enable_indexscan = off");
+      const r = await c.query<Row>(
+        `SELECT m.*, c.text AS c_text, c.source AS c_source, 1 - (c.emb <=> $1::halfvec) AS sim
+         FROM mail_chunk c JOIN mail m ON m.id = c.mail_id
+         WHERE c.emb IS NOT NULL${conds.length ? ` AND ${conds.join(" AND ")}` : ""} ORDER BY c.emb <=> $1::halfvec LIMIT ${Math.max(1, Math.floor(k))}`, params);
+      await c.query("COMMIT");
+      return r.rows.map((x) => ({ row: x, text: String(x.c_text), source: String(x.c_source ?? "body"), sim: Number(x.sim) })).sort((a, b) => b.sim - a.sim);
+    } catch (e) {
+      await c.query("ROLLBACK").catch(() => undefined);
+      throw e;
+    } finally { c.release(); }
+  }
+
+  /** Chunks of mails whose subject/sender contain every word (mode and, newest first) or any word (mode or, best-ranked first); at most `cap` mails. */
+  private async keywordCands(qvec: Float32Array | null, filter: MailFilter, ws: string[], cap: number, mode: "and" | "or"): Promise<Cand[]> {
+    if (!ws.length) return [];
+    const params: unknown[] = [qvec ? vecJson(qvec) : null, ws.join(mode === "and" ? " & " : " | ")];
+    const p = (v: unknown): string => { params.push(v); return `$${params.length}`; };
+    const conds = mailConds(filter, p);
+    const order = mode === "and" ? "m.date DESC" : `ts_rank_cd(${FTS_EXPR_M}, to_tsquery('simple', $2)) DESC, m.date DESC`;
+    const r = await this.q(
+      `SELECT m.*, c.text AS c_text, c.source AS c_source, CASE WHEN c.emb IS NULL OR $1::text IS NULL THEN 0 ELSE 1 - (c.emb <=> $1::text::halfvec) END AS sim
+       FROM mail_chunk c JOIN mail m ON m.id = c.mail_id
+       WHERE c.mail_id IN (SELECT m.id FROM mail m WHERE ${FTS_EXPR_M} @@ to_tsquery('simple', $2)${conds.length ? ` AND ${conds.join(" AND ")}` : ""} ORDER BY ${order} LIMIT ${cap})`, params);
+    return r.rows.map((x) => ({ row: x, text: String(x.c_text), source: String(x.c_source ?? "body"), sim: Number(x.sim) }));
+  }
+
+  /** rolodex searchMail on Postgres: ANN candidates + AND->OR keyword candidates, cosine + 0.1 x keyword share + boost, best chunk per mail. */
+  private async searchRolodex(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]> {
+    const lim = Math.min(Math.max(Math.floor(limit), 1), 50);
+    const filtered = !!(filter.person?.trim() || filter.addresses?.length || filter.company?.trim());
+    const idOf = (c: Cand): string => String(c.row.id);
+    let cands: Cand[] = [];
+    if (qvec && qvec.length === EMB_DIM) {
+      const k = lim * 20;
+      const distinct = (cs: Cand[]): number => new Set(cs.map(idOf)).size;
+      cands = await this.annCands(qvec, filter, k, false);
+      if (cands.length >= k && distinct(cands) < lim) cands = await this.annCands(qvec, filter, k * 5, false);
+      if (distinct(cands) < lim && filtered) cands = await this.annCands(qvec, filter, k * 5, true);
+    }
+    const ws = keywordWords(query);
+    const andC = await this.keywordCands(qvec, filter, ws, KEYWORD_CAP, "and");
+    const seen = new Set(andC.map(idOf));
+    let kwCands = andC;
+    if (ws.length >= 2 && seen.size < lim * 4) {
+      const more = (await this.keywordCands(qvec, filter, ws, KEYWORD_CAP, "or")).filter((c) => !seen.has(idOf(c)));
+      const keep = new Set([...new Set(more.map(idOf))].slice(0, Math.max(0, KEYWORD_CAP - seen.size)));
+      kwCands = [...andC, ...more.filter((c) => keep.has(idOf(c)))];
+    }
+    const hits = rankCands([...cands, ...kwCands], ws, new Set(kwCands.map(idOf)), lim, !qvec);
+    const att = hits.filter((h) => h.attachment);
+    if (att.length) {
+      const r = await this.q("SELECT mail_id, seq, filename FROM mail_attachment WHERE mail_id = ANY($1::text[])", [att.map((h) => h.mailId)]);
+      const names = new Map(r.rows.map((x) => [`${x.mail_id}#${x.seq}`, String(x.filename)]));
+      for (const h of att) h.attachment!.filename = names.get(`${h.mailId}#${h.attachment!.seq}`) ?? "";
+    }
+    return hits;
+  }
+
+  private async searchRrf(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]> {
     const snippets = new Map<string, string>();
     const lists: string[][] = [];
     const c = await this.pool.connect();

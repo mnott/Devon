@@ -1,9 +1,10 @@
 /** mail/search.ts — query-level API over a MailStore + Embedder. */
-import type { Embedder, MailFilter, MailHit, MailStatus, MailStore } from "./types.js";
+import type { Embedder, MailFilter, MailHit, MailStatus, MailStore, Ranking } from "./types.js";
 
 export interface SearchOptions extends MailFilter {
   query: string;
   limit?: number;
+  ranking?: Ranking;
 }
 
 export interface SearchResult {
@@ -13,7 +14,7 @@ export interface SearchResult {
 }
 
 export async function searchMail(store: MailStore, embedder: Embedder, opts: SearchOptions): Promise<SearchResult> {
-  const { query, limit = 10, ...filter } = opts;
+  const { query, limit = 10, ranking, ...filter } = opts;
   let qvec: Float32Array | null = null;
   let degraded: string | undefined;
   try {
@@ -21,7 +22,7 @@ export async function searchMail(store: MailStore, embedder: Embedder, opts: Sea
   } catch (e) {
     degraded = `keyword-only: ${(e as Error).message}`;
   }
-  const hits = await store.search(query, qvec, filter, limit);
+  const hits = await store.search(query, qvec, filter, limit, { ranking });
   return degraded ? { hits, degraded } : { hits };
 }
 

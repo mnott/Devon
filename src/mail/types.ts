@@ -57,12 +57,21 @@ export interface MailHit {
   date: string;
   subject: string;
   fromAddr: string;
+  fromName: string;
+  /** recipients as "Name <addr>, ..." */
+  to: string;
   db: string;
   kind: MailKind;
   snippet: string;
-  /** fused score, higher = better */
+  /** rolodex ranking: cosine + 0.1 x keyword share + boost; rrf ranking: fused score. Higher = better */
   score: number;
+  /** set when the best chunk comes from an attachment */
+  attachment?: { seq: number; filename: string };
 }
+
+/** "rolodex" (default): cosine + 0.1 x keyword share + subject/sender boost, best chunk per mail. "rrf": reciprocal-rank fusion of vector and keyword lists. */
+export type Ranking = "rolodex" | "rrf";
+export interface SearchOpts { ranking?: Ranking }
 
 export interface MailStatus {
   backend: "sqlite" | "postgres";
@@ -99,7 +108,7 @@ export interface MailStore {
   chunksToEmbed(limit: number, model?: string): Promise<{ mailId: string; seq: number; text: string }[]>;
   setVector(mailId: string, seq: number, vec: Float32Array, model: string): Promise<void>;
   /** hybrid retrieval: cosine over vectors + keyword (FTS5 / GIN tsvector), fused with reciprocal-rank fusion */
-  search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]>;
+  search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number, opts?: SearchOpts): Promise<MailHit[]>;
   /** header rows by address (from/to/cc), newest first */
   byAddress(address: string, opts: { since?: string; limit?: number }): Promise<MailRecord[]>;
   status(configuredModel: string): Promise<MailStatus>;
