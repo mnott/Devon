@@ -63,13 +63,17 @@ export function hasConfig(): boolean {
   return existsSync(configPath()) && readRaw().mailIndex !== undefined;
 }
 
-/** Open (not init) the store the config selects. */
+/** Open the store the config selects and initialise it (idempotent): callers never see a missing schema. */
 export async function openStore(cfg: MailIndexConfig = loadMailConfig()): Promise<MailStore> {
   if (cfg.backend === "postgres") {
     if (!cfg.postgresUrl) throw new Error("mail index: backend postgres but no postgresUrl configured");
     const { PgMailStore } = await import("./pg-store.js");
-    return new PgMailStore(cfg);
+    const store = new PgMailStore(cfg);
+    try { await store.init(); } catch (e) { await store.close().catch(() => undefined); throw e; }
+    return store;
   }
   const { SqliteMailStore } = await import("./sqlite-store.js");
-  return new SqliteMailStore(cfg.sqliteFile ?? defaultMailConfig().sqliteFile!, cfg.embedder.dim);
+  const store = new SqliteMailStore(cfg.sqliteFile ?? defaultMailConfig().sqliteFile!, cfg.embedder.dim);
+  await store.init();
+  return store;
 }

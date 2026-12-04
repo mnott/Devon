@@ -200,3 +200,36 @@ test("config: 0600 file, 0700 dir, keeps other keys, defaults, env pg override",
     rmSync(dir, { recursive: true });
   }
 });
+
+test("openStore returns an initialised store (state works without init)", async () => {
+  const { openStore, defaultMailConfig } = await import("./config.js");
+  const { mkdtempSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const cfg = { ...defaultMailConfig(), backend: "sqlite" as const, sqliteFile: join(mkdtempSync(join(tmpdir(), "devon-os-")), "m.db") };
+  const store = await openStore(cfg);
+  await store.setState("k", "v");
+  assert.equal(await store.getState("k"), "v");
+  await store.close();
+});
+
+test("openStore on an empty postgres schema initialises it, no overlapping-query warning", { skip: !process.env.DEVON_TEST_PG_URL }, async () => {
+  const { openStore, defaultMailConfig } = await import("./config.js");
+  const warnings: string[] = [];
+  const onW = (w: Error) => warnings.push(w.message);
+  process.on("warning", onW);
+  const schema = `devon_t_${Date.now()}`;
+  const cfg = { ...defaultMailConfig(), backend: "postgres" as const, postgresUrl: process.env.DEVON_TEST_PG_URL!, postgresSchema: schema };
+  const store = await openStore(cfg);
+  try {
+    await store.setState("k", "v");
+    assert.equal(await store.getState("k"), "v");
+    await new Promise((r) => setTimeout(r, 50));
+    assert.deepEqual(warnings.filter((m) => /already executing/.test(m)), []);
+  } finally {
+    process.off("warning", onW);
+    const { default: pg } = await import("pg");
+    const c = new pg.Client({ connectionString: process.env.DEVON_TEST_PG_URL }); await c.connect();
+    await c.query(`DROP SCHEMA ${schema} CASCADE`); await c.end(); await store.close();
+  }
+});

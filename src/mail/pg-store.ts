@@ -36,8 +36,8 @@ export class PgMailStore implements MailStore {
     if (!cfg.postgresUrl) throw new Error("postgres backend needs postgresUrl");
     this.url = cfg.postgresUrl;
     this.schema = ident(cfg.postgresSchema || "devon");
-    this.pool = new pg.Pool({ connectionString: this.url, max: 4, statement_timeout: 120_000 });
-    this.pool.on("connect", (c) => { c.query(`SET search_path TO ${this.schema}, public`).catch(() => undefined); });
+    // search_path is a startup parameter: set before the first query, no un-awaited SET racing the caller
+    this.pool = new pg.Pool({ connectionString: this.url, max: 4, statement_timeout: 120_000, options: `-c search_path=${this.schema},public` });
   }
 
   location(): string {
