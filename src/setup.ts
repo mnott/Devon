@@ -16,6 +16,8 @@ import { homedir, platform } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execSync } from "node:child_process";
+import { setupMailStorage } from "./mail/storage-setup.js";
+import { realStorageDeps } from "./mail/storage-setup-deps.js";
 
 // ---------------------------------------------------------------------------
 // ANSI color helpers (no external deps)
@@ -341,7 +343,41 @@ async function stepUpdateSettings(): Promise<boolean> {
 }
 
 // ---------------------------------------------------------------------------
-// Step 4: Done summary
+// Step 4: Mail index storage
+// ---------------------------------------------------------------------------
+
+function flagValue(name: string): string | undefined {
+  const i = process.argv.indexOf(name);
+  return i >= 0 ? process.argv[i + 1] : undefined;
+}
+
+async function stepMailStorage(): Promise<void> {
+  const ms = flagValue("--mail-storage");
+  const opts = {
+    mailStorage: ms === "sqlite" || ms === "postgres" ? ms : undefined,
+    mailPgUrl: flagValue("--mail-pg-url"),
+    yes: process.argv.includes("--yes"),
+  } as const;
+  const deps = realStorageDeps({
+    say: (l) => process.stdout.write(l + "\n"),
+    choose: async (q, options, def) => {
+      process.stdout.write(`\n  ${q}\n`);
+      options.forEach((o, i) => process.stdout.write(`    ${i + 1}) ${o}\n`));
+      const a = await prompt(`  Choice ${dim(`[${def + 1}]`)}: `);
+      const n = parseInt(a, 10);
+      return n >= 1 && n <= options.length ? n - 1 : def;
+    },
+    ask: async (q, def) => {
+      const a = await prompt(`  ${q}${def ? " " + dim(`[${def}]`) : ""}: `);
+      return a === "" ? def : a;
+    },
+    confirm: (q, def) => promptYesNo(q, def),
+  });
+  await setupMailStorage(deps, opts);
+}
+
+// ---------------------------------------------------------------------------
+// Step 5: Done summary
 // ---------------------------------------------------------------------------
 
 function stepDone(opts: {
@@ -410,7 +446,10 @@ export async function runSetup(): Promise<void> {
     // Step 3: Update ~/.claude/settings.json
     const settingsUpdated = await stepUpdateSettings();
 
-    // Step 4: Done
+    // Step 4: Mail index storage
+    await stepMailStorage();
+
+    // Step 5: Done
     stepDone({ claudeJsonUpdated, settingsUpdated, indexJsPath });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);

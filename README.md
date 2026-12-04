@@ -185,6 +185,28 @@ Devon intentionally does **not** ship these — DEVONthink's built-in MCP server
 
 ---
 
+## Mail index
+
+Devon keeps its own searchable index of your DEVONthink mail so questions about mail are answered from the index instead of opening multi-year archives.
+
+**Storage.** `devon setup` asks where to keep the index:
+
+1. SQLite file (default, nothing to install, `~/.devon/mail-index.db`)
+2. Postgres with pgvector, best for large archives: either an existing database (connection URL; Devon offers PAI's database when PAI is installed, and shows the URL with the password masked) or a local Docker container `devon-mail-pg` (image `pgvector/pgvector:pg17`, volume `devon-mail-pg-data`, bound to 127.0.0.1, random password). Without Docker the installer says so and falls back to SQLite or an existing URL. An existing container is reused, never deleted.
+
+The choice, the connection URL and the embedder (Ollama URL and model) are stored in `~/.devon/config.json` (mode 0600). Unattended: `devon setup --mail-storage sqlite|postgres`, `--mail-pg-url <URL>`, `--yes` (SQLite unless a URL is given).
+
+**Tools.**
+
+| Tool | Purpose |
+|------|---------|
+| `mail_search` | hybrid semantic + keyword search (`query`, `person`, `company`, `since`, `addresses`) |
+| `mail_by_address` | header rows for one address, newest first |
+| `mail_status` | coverage: counts, kinds, embedding models, stale-vector warning |
+| `mail_sync` | fill the index from DEVONthink; dry-run by default, archives only when asked, opened one at a time and closed again |
+
+**Migrating from rolodex.** `devon mail-migrate --from <rolodex postgres URL> [--from-schema rolodex] [--execute] [--keep-vectors] [--batch N]` copies `mail`, `mail_chunk`, `mail_body`, `mail_attachment` and `mail_sync_run` (never `mail_person`, the rolodex graph). It is a dry-run unless `--execute` is given: it prints row counts, chunks with and without vectors, embedding models and mail kinds, and writes nothing. Vectors are kept only when the rolodex model equals the configured Devon model (or with `--keep-vectors`); other chunks are copied as text and reported as needing re-embedding. On the same Postgres server the copy is `INSERT ... SELECT` between schemas; otherwise it is batched through the store API (also to SQLite). It is resumable and safe to re-run. Rolodex's `rolodex_mail_search` delegates to this index.
+
 ## Usage
 
 Once configured, Claude Code has access to all DEVONthink tools automatically. DEVONthink must be running with at least one database open.
