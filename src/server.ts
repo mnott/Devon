@@ -35,7 +35,7 @@ tools explicitly.
 
 ### Pre-Action Defaults (apply before every tool call)
 
-- **Searches cover OPEN databases only — open the closed ones first (see below)**
+- **Searches cover OPEN databases only — mail index first, open historic databases only as a last resort (see Search Ladder)**
 - Smart group search: native \`search_records\` with \`group_uuid\` (the UUID from
   Devon's \`list_smart_groups\`) — returns proper DEVONthink UUIDs
 - Thread correlation: always attempt Tier 1 (EML headers) first, fall back to Tier 2/3
@@ -43,55 +43,56 @@ tools explicitly.
 - Never delete records — only move to trash (recoverable; use native \`trash_record\`)
 - Never run Archive Mails without confirming user has reviewed inbox first
 
-### Database Availability — DO THIS BEFORE ANY "FIND EVERYTHING" SEARCH
+### Search Ladder — mail index first, historic databases only as a last resort
 
 \`search_records\` and \`get_databases\` see **only the databases DEVONthink
 currently has open**. Closed databases are invisible: they produce no hits and
-no warning. A "nothing found" verdict drawn from a partial set is **wrong, not
-empty** — and archives are exactly where history lives, so the databases most
-likely to be closed are the ones most likely to hold the answer.
+no warning. Historic mail archives (multi-year chunks) are normally closed on
+purpose: opening them all fills swap. Do NOT open them by default. Climb the
+ladder and stop at the first rung that answers the question.
 
-So for any search that claims completeness — a person's history, everything on a
-topic, "search all my mail" — open everything first:
+**1. Mail questions: the mail index first.** Call the rolodex MCP tool
+\`rolodex_mail_search\` (semantic search over embedded mail bodies; optional
+\`person\`, \`company\`, \`since\` YYYY-MM-DD). Hits are dated snippets with
+\`x-devonthink-item://<UUID>\` links. Coverage comes from \`rolodex_mail_status\`:
+only person and broadcast mails of known contacts are embedded — list, bulk,
+notification and calendar kinds and unembedded mails are NOT in the index, so
+an empty index result is not proof of absence.
+A snippet is usually enough. To open the full record by UUID: UUID lookup
+(\`get_record_by_id\`, \`lookup_record\`) works only in OPEN databases. If the
+record's database is closed, open only that one database (rung 3 rules), read
+the record, then close it again.
 
-**1. List what is open, and where those databases live.**
-\`\`\`bash
-osascript -e 'tell application id "DNtp" to get path of every database'
-\`\`\`
-
-**2. Scan those folders for databases that are NOT open.** Take the parent
-directory of each open database and list \`*.dtBase2\` in it. Anything on disk but
-absent from step 1 is closed. Ask the user for additional locations if the
-archive naming suggests gaps (e.g. \`Mail_2005_2009\` present, \`Mail_2010_2014\`
-missing from both lists).
-
-**3. Open each closed database — ONE PER CALL.**
-\`\`\`bash
-osascript -e 'tell application id "DNtp" to open database "/abs/path/Foo.dtBase2"'
-\`\`\`
-Opening a large archive can take **minutes**. Do NOT loop several \`open database\`
-statements inside one \`osascript\` call — the whole call dies on the 120 s Bash
-timeout and you cannot tell which databases made it. One open per call, generous
-timeout.
-
-**4. Clear the recovery dialog.** Opening a database may raise a *"database was
-recovered / issues were found"* sheet. It **blocks the open until dismissed** —
-the database never finishes opening and silently stays out of every subsequent
-search.
-\`\`\`bash
-osascript -e 'tell application "System Events" to tell process "DEVONthink" to get name of windows'
-\`\`\`
-If a dialog is present, click its **Repair** / **OK** button before continuing.
-
-**5. Verify before searching.**
+**2. Databases that are already open.** The current mail database is always
+open. Search it with the normal tools (native \`search_records\`). List what is
+open with:
 \`\`\`bash
 osascript -e 'tell application id "DNtp" to get name of every database'
 \`\`\`
-Every database from step 2 must appear. Only now run the search.
 
-When you report results, say which databases were in scope. If any stayed
-closed, name them — an unqualified "no history found" over a partial set is the
-failure this section exists to prevent.
+**3. Last resort: historic databases.** Only when rungs 1 and 2 found nothing
+AND the request needs completeness (e.g. "everything with X since 2010"):
+- Find closed ones: list \`path of every database\`, then \`*.dtBase2\` in the same
+  parent folders; anything on disk but not open is closed.
+- Open them **one at a time, newest first**, ONE \`open database\` PER CALL
+  (large archives take minutes; never loop several in one \`osascript\` call):
+\`\`\`bash
+osascript -e 'tell application id "DNtp" to open database "/abs/path/Foo.dtBase2"'
+\`\`\`
+- A *"database was recovered / issues were found"* sheet blocks the open until
+  dismissed. Check with \`tell application "System Events" to tell process
+  "DEVONthink" to get name of windows\` and click Repair / OK.
+- Search, and **stop as soon as the answer is found**.
+- Close each database you opened once done:
+\`\`\`bash
+osascript -e 'tell application id "DNtp" to close database "Foo"'
+\`\`\`
+  Never close databases you did not open.
+
+When you report results, say which databases were in scope, which you opened
+(and closed again), and what the index covered. If a completeness-requiring
+search stopped before all archives were checked, name the unchecked ones — an
+unqualified "no history found" over a partial set is wrong, not empty.
 
 ### Tool Routing (Devon = ours, native = built-in \`devonthink\` server)
 
@@ -141,8 +142,8 @@ UUIDs are database-specific and must be looked up per installation.
 ### Prerequisites
 
 - DEVONthink must be running
-- **Every database you intend to search must be OPEN** — see "Database
-  Availability" above; closed databases fail silently
+- Searches see OPEN databases only; closed ones fail silently — see "Search
+  Ladder" above (do not open historic databases by default)
 - Database locations are per-user; derive them from \`path of every database\`
   rather than assuming a fixed folder
 `.trim();
