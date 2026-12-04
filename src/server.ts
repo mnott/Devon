@@ -51,13 +51,18 @@ no warning. Historic mail archives (multi-year chunks) are normally closed on
 purpose: opening them all fills swap. Do NOT open them by default. Climb the
 ladder and stop at the first rung that answers the question.
 
-**1. Mail questions: the mail index first.** Call the rolodex MCP tool
-\`rolodex_mail_search\` (semantic search over embedded mail bodies; optional
-\`person\`, \`company\`, \`since\` YYYY-MM-DD). Hits are dated snippets with
-\`x-devonthink-item://<UUID>\` links. Coverage comes from \`rolodex_mail_status\`:
-only person and broadcast mails of known contacts are embedded — list, bulk,
-notification and calendar kinds and unembedded mails are NOT in the index, so
-an empty index result is not proof of absence.
+**1. Mail questions: the mail index first.** Call Devon's own \`mail_search\`
+(hybrid semantic + keyword search over embedded mail bodies; args: \`query\`,
+optional \`person\`, \`company\`, \`since\` YYYY-MM-DD, \`addresses\`). Hits are dated
+snippets with \`x-devonthink-item://<UUID>\` links. Header rows of one
+correspondent: \`mail_by_address\`. Coverage comes from \`mail_status\`: only the
+mails that were synced and embedded are in the index (list, bulk, notification
+and calendar kinds may be left out), so an empty index result is not proof of
+absence. rolodex's \`rolodex_mail_search\` delegates to this index (graph stays
+in rolodex; mails live here).
+\`mail_sync\` fills the index from DEVONthink (dry-run by default; it touches
+archives only when explicitly asked, opens them one at a time and closes them
+again).
 A snippet is usually enough. To open the full record by UUID: UUID lookup
 (\`get_record_by_id\`, \`lookup_record\`) works only in OPEN databases. If the
 record's database is closed, open only that one database (rung 3 rules), read
@@ -104,6 +109,10 @@ unqualified "no history found" over a partial set is wrong, not empty.
 | Extract MIME headers from .eml | Devon \`parse_eml_headers\` |
 | Capture a web page (rich options) | Devon \`create_from_url\` |
 | Add/remove tags incrementally | Devon \`add_tags\` / \`remove_tags\` |
+| Search mails (semantic, indexed) | Devon \`mail_search\` |
+| Mails of one address | Devon \`mail_by_address\` |
+| Mail index coverage / models | Devon \`mail_status\` |
+| Fill the mail index from DEVONthink | Devon \`mail_sync\` (dry-run by default) |
 | Search (incl. within a smart group) | native \`search_records\` (with \`group_uuid\`) |
 | Get record metadata + file path | native \`get_record_properties\` |
 | Read record body | native \`get_record_text\` / \`extract_record_content\` |
@@ -155,7 +164,7 @@ export const createExtendedServer = async (): Promise<{
   const server = new Server(
     {
       name: "@tekmidian/devon",
-      version: "4.1.0",
+      version: "4.1.1",
     },
     {
       capabilities: {

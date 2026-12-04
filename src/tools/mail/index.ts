@@ -1,0 +1,128 @@
+/**
+ * tools/mail — MCP tools over Devon's mail index (hybrid semantic + keyword
+ * search over mail ingested from DEVONthink). Store and embedder are opened
+ * lazily and can be injected for tests.
+ */
+
+import { z } from "zod";
+import { defineTool } from "../../jxa/types.js";
+import type { McpTool } from "../../jxa/types.js";
+import type { JxaExecutor } from "../../jxa/executor.js";
+import type { Embedder, MailStore } from "../../mail/types.js";
+import { loadMailConfig, openStore } from "../../mail/config.js";
+import { OllamaEmbedder } from "../../mail/embedder.js";
+import { searchMail, mailStatus } from "../../mail/search.js";
+import { syncMail } from "../../mail/ingest.js";
+
+export interface MailToolDeps {
+  store?: MailStore;
+  embedder?: Embedder;
+  executor?: JxaExecutor;
+}
+
+const CAVEAT =
+  "Searches the Devon mail index (mail ingested from DEVONthink), not DEVONthink itself. " +
+  "An empty result is not proof of absence: check coverage with mail_status (kinds, date range, missing embeddings, databases).";
+
+export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
+  let store = deps.store;
+  let embedder = deps.embedder;
+  const getStore = async (): Promise<MailStore> => (store ??= await openStore());
+  const getEmbedder = (): Embedder =>
+    (embedder ??= new OllamaEmbedder(loadMailConfig().embedder));
+  const guard = async (fn: () => Promise<unknown>): Promise<unknown> => {
+    try {
+      return await fn();
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : String(e) };
+    }
+  };
+
+  const search = defineTool({
+    name: "mail_search",
+    description: `Semantic + keyword search over mail. ${CAVEAT} Hits carry x-devonthink-item links.`,
+    schema: z.object({
+      query: z.string().min(1).describe("What to look for"),
+      person: z.string().optional().describe("Name or address fragment of sender/recipient"),
+      company: z.string().optional().describe("Address domain, e.g. acme.com"),
+      since: z.string().optional().describe("ISO date YYYY-MM-DD, inclusive"),
+      addresses: z.array(z.string()).optional().describe("Exact addresses (any of from/to/cc)"),
+      limit: z.number().int().positive().max(100).optional(),
+    }),
+    run: (args) =>
+      guard(async () => {
+        const r = await searchMail(await getStore(), getEmbedder(), args);
+        return { count: r.hits.length, hits: r.hits, ...(r.degraded ? { degraded: r.degraded } : {}) };
+      }),
+  });
+
+  const status = defineTool({
+    name: "mail_status",
+    description:
+      "Coverage of the Devon mail index: mails and chunks, kinds, embedded vs missing vectors, " +
+      "oldest/newest, embedding models and mismatch with the configured one, backend and location. " +
+      "Read this before concluding from an empty mail_search.",
+    schema: z.object({}),
+    run: () => guard(async () => mailStatus(await getStore(), getEmbedder())),
+  });
+
+  const sync = defineTool({
+    name: "mail_sync",
+    description:
+      "Ingest mail from DEVONthink into the Devon mail index (incremental, resumable). " +
+      "Reads currently OPEN databases only; closed archive databases are opened (one at a time, then closed again) " +
+      "only when listed in `archives`. dryRun defaults to true and only counts per database and kind. " +
+      "backfill embeds chunks stored without vectors. " + CAVEAT,
+    schema: z.object({
+      databases: z.array(z.string()).optional().describe("Open database names (default: all open)"),
+      archives: z.array(z.string()).optional().describe("Paths of closed .dtBase2 archives to open, ingest and close"),
+      limit: z.number().int().positive().optional().describe("Max mails to ingest"),
+      backfill: z.boolean().optional().describe("Embed chunks that have no vector yet"),
+      embedLists: z.boolean().optional().describe("Also chunk/embed list, bulk, notification, calendar mails"),
+      dryRun: z.boolean().optional().describe("Default true: count only, no writes, no embedding"),
+    }),
+    run: (args, executor) =>
+      guard(() =>
+        getStore().then(async (s) =>
+          syncMail({
+            store: s,
+            embedder: getEmbedder(),
+            executor: deps.executor ?? executor,
+            databases: args.databases,
+            archives: args.archives,
+            limit: args.limit,
+            backfill: args.backfill,
+            embedLists: args.embedLists,
+            dryRun: args.dryRun ?? true,
+          }),
+        ),
+      ),
+  });
+
+  const byAddress = defineTool({
+    name: "mail_by_address",
+    description:
+      "Mail header rows (newest first) where an address is sender, recipient or cc, with x-devonthink-item links. " +
+      "Headers only, no semantic ranking. " + CAVEAT,
+    schema: z.object({
+      address: z.string().min(1),
+      since: z.string().optional().describe("ISO date YYYY-MM-DD, inclusive"),
+      limit: z.number().int().positive().max(500).optional(),
+    }),
+    run: (args) =>
+      guard(async () => {
+        const rows = await (await getStore()).byAddress(args.address.toLowerCase(), {
+          since: args.since,
+          limit: args.limit ?? 50,
+        });
+        return {
+          count: rows.length,
+          mails: rows.map((m) => ({ ...m, link: `x-devonthink-item://${m.dtUuid}` })),
+        };
+      }),
+  });
+
+  return [search, status, sync, byAddress];
+}
+
+export const mailTools: McpTool[] = createMailTools();

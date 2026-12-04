@@ -2,7 +2,7 @@
 
 DEVONthink MCP server for Claude Code. Zero-config setup — one command and you're done.
 
-The focused complement to DEVONthink 4.3's **built-in** MCP server. DEVONthink now ships its own MCP server covering generic search, reads, and CRUD — so Devon deliberately exposes only the **15 tools where it does something the native server can't**: smart-group and smart-rule introspection, column layouts, `.eml` header parsing, richer web capture, incremental tagging, and parameterized AI. All MIT-licensed, zero external dependencies beyond the MCP SDK. Run both servers side by side.
+The focused complement to DEVONthink 4.3's **built-in** MCP server. DEVONthink now ships its own MCP server covering generic search, reads, and CRUD — so Devon deliberately exposes only the **19 tools where it does something the native server can't**: smart-group and smart-rule introspection, column layouts, `.eml` header parsing, richer web capture, incremental tagging, and parameterized AI. All MIT-licensed, zero external dependencies beyond the MCP SDK. Run both servers side by side.
 
 ---
 
@@ -117,7 +117,7 @@ Devon does **not** compete with it. Run both:
 - **Built-in `devonthink` server** — everything generic: `search_records`,
   `get_record_text`, `get_record_properties`, `create_record`, `move_record`,
   batch operations, and all the native-only capabilities above.
-- **Devon** — the 15-tool complement below: smart-group / smart-rule
+- **Devon** — the 19-tool complement below: smart-group / smart-rule
   introspection, column layouts, `.eml` headers, richer web capture,
   incremental tagging, and parameterized AI — the things the built-in server
   can't do.
@@ -128,7 +128,7 @@ A full tool-by-tool capability differential lives in `Notes/`.
 
 ## Tools
 
-15 tools, each chosen because it does something DEVONthink's built-in MCP server can't (or does better).
+19 tools, each chosen because it does something DEVONthink's built-in MCP server can't (or does better).
 
 ### Smart groups, rules & layouts
 
@@ -184,6 +184,28 @@ The native `set_record_tags` replaces the entire tag set; these add/remove indiv
 Devon intentionally does **not** ship these — DEVONthink's built-in MCP server does them as well or better (often with batch `uuids` support and its full query DSL): full-text `search_records`, `classify_record`, `find_similar_records`, `get_record_text` / `extract_record_content`, `get_record_properties`, `create_record`, `update_record`, `update_record_content`, `move_record`, `duplicate_record`, `replicate_record`, `convert_record`, `trash_record`, `get_databases`, `get_group_tree`, `get_selected_records`, `is_running`, plus everything native-only (OCR, transcription, annotations, custom metadata, reminders, link graph, DOI/CrossRef research, import/export, merge).
 
 ---
+
+## Mail index
+
+Devon keeps its own searchable index of your DEVONthink mail so questions about mail are answered from the index instead of opening multi-year archives.
+
+**Storage.** `devon setup` asks where to keep the index:
+
+1. SQLite file (default, nothing to install, `~/.devon/mail-index.db`)
+2. Postgres with pgvector, best for large archives: either an existing database (connection URL; Devon offers PAI's database when PAI is installed, and shows the URL with the password masked) or a local Docker container `devon-mail-pg` (image `pgvector/pgvector:pg17`, volume `devon-mail-pg-data`, bound to 127.0.0.1, random password). Without Docker the installer says so and falls back to SQLite or an existing URL. An existing container is reused, never deleted.
+
+The choice, the connection URL and the embedder (Ollama URL and model) are stored in `~/.devon/config.json` (mode 0600). Unattended: `devon setup --mail-storage sqlite|postgres`, `--mail-pg-url <URL>`, `--yes` (SQLite unless a URL is given).
+
+**Tools.**
+
+| Tool | Purpose |
+|------|---------|
+| `mail_search` | hybrid semantic + keyword search (`query`, `person`, `company`, `since`, `addresses`) |
+| `mail_by_address` | header rows for one address, newest first |
+| `mail_status` | coverage: counts, kinds, embedding models, stale-vector warning |
+| `mail_sync` | fill the index from DEVONthink; dry-run by default, archives only when asked, opened one at a time and closed again |
+
+**Migrating from rolodex.** `devon mail-migrate --from <rolodex postgres URL> [--from-schema rolodex] [--execute] [--keep-vectors] [--batch N]` copies `mail`, `mail_chunk`, `mail_body`, `mail_attachment` and `mail_sync_run` (never `mail_person`, the rolodex graph). It is a dry-run unless `--execute` is given: it prints row counts, chunks with and without vectors, embedding models and mail kinds, and writes nothing. Vectors are kept only when the rolodex model equals the configured Devon model (or with `--keep-vectors`); other chunks are copied as text and reported as needing re-embedding. On the same Postgres server the copy is `INSERT ... SELECT` between schemas; otherwise it is batched through the store API (also to SQLite). It is resumable and safe to re-run. Rolodex's `rolodex_mail_search` delegates to this index.
 
 ## Usage
 
@@ -453,7 +475,7 @@ kind:email from:@company.com subject:"compensation" date:2023-01-01~2024-12-31
 
 ## How it works
 
-`devon` is a standalone MCP server built on `@modelcontextprotocol/sdk`. All 15 tools are implemented from scratch under the MIT license with no external dependencies beyond the MCP SDK.
+`devon` is a standalone MCP server built on `@modelcontextprotocol/sdk`. All 19 tools are implemented from scratch under the MIT license with no external dependencies beyond the MCP SDK.
 
 The tools communicate with DEVONthink via JXA (JavaScript for Automation) executed through `osascript`. A shared JXA executor handles script construction, escaping, and result parsing. The custom tools (smart groups, smart rules, column layouts) use `PlistBuddy` and Python's `plistlib` to read DEVONthink preference and data files directly.
 
@@ -487,7 +509,7 @@ The smart group does not yet have a custom column layout saved. Use `copy_column
 
 ## Credits
 
-This project was inspired by [dvcrn](https://github.com/dvcrn)'s [mcp-server-devonthink](https://github.com/dvcrn/mcp-server-devonthink), which demonstrated the potential of DEVONthink MCP integration. Version 3.0.0 was a clean-room rewrite; from v4.0.0 Devon narrows to the 15 tools that complement DEVONthink 4.3's own built-in MCP server rather than duplicating it. All tools are independently implemented under the MIT license.
+This project was inspired by [dvcrn](https://github.com/dvcrn)'s [mcp-server-devonthink](https://github.com/dvcrn/mcp-server-devonthink), which demonstrated the potential of DEVONthink MCP integration. Version 3.0.0 was a clean-room rewrite; from v4.0.0 Devon narrows to the 19 tools that complement DEVONthink 4.3's own built-in MCP server rather than duplicating it. All tools are independently implemented under the MIT license.
 
 ---
 
