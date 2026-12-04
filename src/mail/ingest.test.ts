@@ -1,0 +1,84 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { syncMail } from "./ingest.js";
+import { FakeEmbedder } from "./fake-embedder.js";
+import { FakeExecutor, MemStore, raw } from "./test-support.js";
+import type { Embedder } from "./types.js";
+
+const PERSON = "From: Ann <ann@acme.com>\nTo: me@x.org\nSubject: Hi\nDate: Mon, 1 Jan 2024 10:00:00 +0000\nMessage-ID: <a@acme>\n\nbody";
+const LIST = "From: news@x.com\nTo: me@x.org\nSubject: News\nList-Id: <n.x.com>\nList-Unsubscribe: <u>\n\nbody";
+
+const mk = (): FakeExecutor =>
+  new FakeExecutor({
+    open: ["Mail"],
+    archives: { "/a/old.dtBase2": "Old" },
+    mails: {
+      Mail: [raw("U1", "2024-01-01T00:00:00.000Z", PERSON), raw("U2", "2024-01-02T00:00:00.000Z", LIST), raw("U3", "2024-01-03T00:00:00.000Z", PERSON)],
+      Old: [raw("O1", "2020-01-01T00:00:00.000Z", PERSON)],
+    },
+  });
+
+class CountEmbedder extends FakeEmbedder { calls = 0; override async embed(t: string[]): Promise<Float32Array[]> { this.calls++; return super.embed(t); } }
+const downEmbedder: Embedder = { model: "m", dim: 8, async embed(): Promise<Float32Array[]> { throw new Error("down"); } };
+
+test("dry run writes nothing, embeds nothing, counts kinds", async () => {
+  const store = new MemStore(); const emb = new CountEmbedder(); const ex = mk();
+  const r = await syncMail({ store, embedder: emb, executor: ex, dryRun: true });
+  assert.equal(store.writes, 0); assert.equal(emb.calls, 0);
+  assert.equal(r.databases.Mail.indexed, 3);
+  assert.equal(r.databases.Mail.byKind.person, 2);
+  assert.equal(r.databases.Mail.byKind.list, 1);
+});
+
+test("real run indexes, second run is a no-op; list kind gets no chunks", async () => {
+  const store = new MemStore(); const emb = new CountEmbedder(); const ex = mk();
+  const r = await syncMail({ store, embedder: emb, executor: ex, batchSize: 2 });
+  assert.equal(r.databases.Mail.indexed, 3);
+  assert.equal(store.mails.size, 3);
+  assert.equal(store.chunks.get("U2")?.length, 0);
+  assert.ok((store.chunks.get("U1")?.length ?? 0) > 0);
+  assert.ok(store.chunks.get("U1")![0].vec);
+  assert.equal(store.mails.get("U1")!.fromAddr, "ann@acme.com");
+  assert.ok(store.state.has("ingest:Mail"));
+  const calls = emb.calls; const w = store.writes;
+  const r2 = await syncMail({ store, embedder: emb, executor: ex, batchSize: 2 });
+  assert.equal(r2.databases.Mail.indexed, 0);
+  assert.equal(emb.calls, calls); assert.equal(store.writes, w);
+});
+
+test("limit stops and resumes", async () => {
+  const store = new MemStore(); const ex = mk();
+  const r = await syncMail({ store, embedder: new FakeEmbedder(), executor: ex, limit: 2, batchSize: 1 });
+  assert.equal(r.stoppedBy, "limit"); assert.equal(store.mails.size, 2);
+  await syncMail({ store, embedder: new FakeEmbedder(), executor: ex });
+  assert.equal(store.mails.size, 3);
+});
+
+test("archive opened then closed exactly once, also when ingest throws", async () => {
+  const ex = mk(); const store = new MemStore();
+  await syncMail({ store, embedder: new FakeEmbedder(), executor: ex, databases: [], archives: ["/a/old.dtBase2"] });
+  assert.deepEqual(ex.log, ["open Old", "close Old"]);
+  assert.ok(store.mails.has("O1"));
+  const ex2 = mk(); ex2.dt.failDb = "Old";
+  const r = await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex2, databases: [], archives: ["/a/old.dtBase2"] });
+  assert.deepEqual(ex2.log, ["open Old", "close Old"]);
+  assert.equal(r.databases.Old.error, "boom");
+  assert.deepEqual(ex2.dt.open, ["Mail"]);
+});
+
+test("archives untouched by default", async () => {
+  const ex = mk();
+  await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex });
+  assert.deepEqual(ex.log, []);
+});
+
+test("embedder down stores chunks without vectors; backfill embeds later", async () => {
+  const store = new MemStore(); const ex = mk();
+  const r = await syncMail({ store, embedder: downEmbedder, executor: ex });
+  assert.equal(r.databases.Mail.missing, 2);
+  assert.equal(store.chunks.get("U1")![0].vec, null);
+  assert.equal(store.chunks.get("U1")![0].model, "");
+  const r2 = await syncMail({ store, embedder: new FakeEmbedder(), executor: ex, backfill: true });
+  assert.equal(r2.backfilled, 2);
+  assert.ok(store.chunks.get("U1")![0].vec);
+});

@@ -22,7 +22,7 @@ interface EmlHeadersResult {
   error?: string;
 }
 
-function decodeEncodedWords(input: string): string {
+export function decodeEncodedWords(input: string): string {
   return input.replace(
     /=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g,
     (_match, charset: string, encoding: string, text: string): string => {
@@ -52,7 +52,7 @@ function decodeEncodedWords(input: string): string {
   );
 }
 
-function parseHeaders(headerSection: string): Map<string, string> {
+export function parseHeaders(headerSection: string): Map<string, string> {
   const headers = new Map<string, string>();
   const normalised = headerSection.replace(/\r\n/g, "\n");
   const lines = normalised.split("\n");
