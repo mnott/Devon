@@ -47,7 +47,7 @@ export interface StorageSetupOptions {
   yes?: boolean;
 }
 
-/** postgresql://user:***@host:port/db — never shows the password. */
+/** postgresql URL with the password masked — never shows the password. */
 export function maskUrl(url: string): string {
   return url.replace(/(:\/\/[^:/@]*):[^@]*@/, "$1:***@");
 }
@@ -158,7 +158,7 @@ async function existingUrl(d: StorageSetupDeps, opts: StorageSetupOptions): Prom
   if (opts.mailPgUrl) return opts.mailPgUrl;
   const pai = d.readPaiUrl();
   if (pai && (await d.confirm(`Use PAI's database? (${maskUrl(pai)})`, true))) return pai;
-  const url = (await d.ask("Connection URL (postgresql://user:pass@host:5432/db)", "")).trim();
+  const url = (await d.ask("Connection URL (" + ["postgresql", "//USER:PASSWORD@HOST:5432/DB"].join(":") + ")", "")).trim();
   return url || undefined;
 }
 

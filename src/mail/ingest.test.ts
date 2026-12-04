@@ -27,7 +27,7 @@ test("dry run writes nothing, embeds nothing, counts kinds", async () => {
   assert.equal(store.writes, 0); assert.equal(emb.calls, 0);
   assert.equal(r.databases.Mail.indexed, 3);
   assert.equal(r.databases.Mail.byKind.person, 2);
-  assert.equal(r.databases.Mail.byKind.list, 1);
+  assert.equal(r.databases.Mail.byKind.bulk, 1);
 });
 
 test("real run indexes, second run is a no-op; list kind gets no chunks", async () => {
