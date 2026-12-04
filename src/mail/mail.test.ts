@@ -233,3 +233,43 @@ test("openStore on an empty postgres schema initialises it, no overlapping-query
     await c.query(`DROP SCHEMA ${schema} CASCADE`); await c.end(); await store.close();
   }
 });
+
+test("rolodex scoring: cosine + 0.1 x keyword share + boost, best chunk per mail, richer hits", async () => {
+  const { rankCands, rolodexScore } = await import("./common.js");
+  const row = (id: string, subject: string, o: object = {}) => ({ id, dt_uuid: `U${id}`, date: `2026-01-0${id}`, subject, from_addr: "a@x.org", from_name: "Ann", to_json: JSON.stringify([{ addr: "b@y.org", name: "Bob" }]), db: "Mail", kind: "person", ...o });
+  const ws = ["budget", "review"];
+  // fixed numbers: 0.5 + 0.1 * (1/2) + 0.05 (subject matches, keyword-source mail) = 0.6
+  assert.ok(Math.abs(rolodexScore({ row: row("1", "Budget"), text: "the budget", source: "body", sim: 0.5 }, ws, true) - 0.6) < 1e-9);
+  assert.ok(Math.abs(rolodexScore({ row: row("1", "Budget"), text: "the budget", source: "body", sim: 0.5 }, ws, false) - 0.55) < 1e-9);
+  const hits = rankCands([
+    { row: row("1", "Budget"), text: "nothing", source: "body", sim: 0.4 },
+    { row: row("1", "Budget"), text: "budget review", source: "attachment:2", sim: 0.45 }, // best chunk of mail 1: 0.45 + 0.1 + 0.05
+    { row: row("2", "Other"), text: "budget review", source: "body", sim: 0.6 }, // 0.7
+    { row: row("3", "Other"), text: "x", source: "body", sim: 0.6 }, // 0.6, ties mail 1: newer date first
+  ], ws, new Set(["1"]), 10);
+  assert.deepEqual(hits.map((h) => [h.mailId, h.score]), [["2", 0.7], ["3", 0.6], ["1", 0.6]]);
+  assert.deepEqual(hits[2].attachment, { seq: 2, filename: "" });
+  assert.equal(hits[2].snippet, "budget review");
+  assert.equal(hits[0].attachment, undefined);
+  assert.equal(hits[0].fromName, "Ann");
+  assert.equal(hits[0].to, "Bob <b@y.org>");
+});
+
+test("sqlite search: rolodex ranking by default, rrf on request", async () => {
+  const dir = tmp();
+  const s = new SqliteMailStore(join(dir, "r.db"));
+  await s.init();
+  const unit = (i: number): Float32Array => { const v = new Float32Array(4); v[i] = 1; return v; };
+  for (const [id, subj, i] of [["a", "Budget", 0], ["b", "Lunch", 1]] as const) {
+    await s.upsertMail(mk(id, { subject: subj }));
+    await s.replaceChunks(id, [{ mailId: id, seq: 0, text: id === "a" ? "the budget" : "pizza", source: "body", vec: unit(i), model: "m" }]);
+  }
+  const q = Float32Array.from([1, 0, 0, 0]);
+  const r = await s.search("budget", q, {}, 5);
+  assert.deepEqual(r.map((h) => [h.mailId, h.score]), [["a", 1.15], ["b", 0]]); // 1 + 0.1 kw + 0.05 boost; b: cosine 0
+  assert.equal(r[0].fromName, "Alice");
+  assert.equal(r[0].to, "bob@example.org");
+  const f = await s.search("budget", q, {}, 5, { ranking: "rrf" });
+  assert.equal(f[0].mailId, "a");
+  await s.close(); rmSync(dir, { recursive: true });
+});

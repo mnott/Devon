@@ -10,8 +10,8 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { MAIL_COLS, blobToVec, cosine, finishStatus, mailConds, mailValues, queryTerms, rowToHit, rowToMail, rrf, vecToBlob } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailRecord, MailStatus, MailStore } from "./types.js";
+import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
+import type { MailChunkInput, MailFilter, MailHit, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -109,7 +109,46 @@ export class SqliteMailStore implements MailStore {
     this.db.prepare("UPDATE mail_chunk SET vec = ?, model = ? WHERE mail_id = ? AND seq = ?").run(vecToBlob(vec), model, mailId, seq);
   }
 
-  async search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]> {
+  async search(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number, opts: SearchOpts = {}): Promise<MailHit[]> {
+    return opts.ranking === "rrf" ? this.searchRrf(query, qvec, filter, limit) : this.searchRolodex(query, qvec, filter, limit);
+  }
+
+  /** Same formula as the Postgres backend (cosine + 0.1 x keyword share + boost, best chunk per mail), exact over all matching chunks. Attachment filenames are not stored in SQLite (filename ""). */
+  private searchRolodex(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): MailHit[] {
+    const lim = Math.min(Math.max(Math.floor(limit), 1), 50);
+    const ws = keywordWords(query);
+    const params: unknown[] = [];
+    const p = (v: unknown): string => { params.push(v); return "?"; };
+    const conds = mailConds(filter, p);
+    const where = conds.length ? ` AND ${conds.join(" AND ")}` : "";
+    const rows = this.db.prepare(
+      `SELECT m.*, c.text AS c_text, c.source AS c_source, c.vec AS c_vec FROM mail_chunk c JOIN mail m ON m.id = c.mail_id WHERE c.vec IS NOT NULL${where}`,
+    ).all(...params) as Row[];
+    const cands: Cand[] = [];
+    for (const r of rows) {
+      const v = blobToVec(r.c_vec as Buffer);
+      if (v) cands.push({ row: r, text: String(r.c_text), source: String(r.c_source ?? "body"), sim: qvec ? cosine(qvec, v) : 0 });
+    }
+    // keyword source: mails whose subject/sender contain every word, else (>= 2 words, too few mails) any word
+    const kwIds = new Set<string>();
+    const run = (mode: "and" | "or"): string[] => {
+      if (!ws.length) return [];
+      const kp: unknown[] = [];
+      const kq = (v: unknown): string => { kp.push(v); return "?"; };
+      const kc = mailConds(filter, kq);
+      const hay = "lower(m.subject || ' ' || m.from_name || ' ' || m.from_addr)";
+      const likes = ws.map((w) => `${hay} LIKE ${kq(`%${w}%`)}`);
+      const rs = this.db.prepare(
+        `SELECT m.id AS id FROM mail m WHERE ${kc.length ? `${kc.join(" AND ")} AND ` : ""}(${likes.join(mode === "and" ? " AND " : " OR ")}) ORDER BY m.date DESC LIMIT ${KEYWORD_CAP}`,
+      ).all(...kp) as Row[];
+      return rs.map((x) => String(x.id));
+    };
+    for (const id of run("and")) kwIds.add(id);
+    if (ws.length >= 2 && kwIds.size < lim * 4) for (const id of run("or")) if (kwIds.size < KEYWORD_CAP) kwIds.add(id);
+    return rankCands(cands, ws, kwIds, lim, !qvec);
+  }
+
+  private async searchRrf(query: string, qvec: Float32Array | null, filter: MailFilter, limit: number): Promise<MailHit[]> {
     const params: unknown[] = [];
     const p = (v: unknown): string => { params.push(v); return "?"; };
     const conds = mailConds(filter, p);
