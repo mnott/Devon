@@ -1,0 +1,8 @@
+# Kept tests
+
+Tests are governed: a test file stays only with evidence. (a) a real product bug it guarded (fixing commit), (b) it pins a security guard or destructive-operation block, (c) it pins an external contract other software depends on. One-time tests are discarded after use. Add a file here with its evidence or do not commit it.
+
+| File | Class | Evidence |
+| --- | --- | --- |
+| src/mail/mail.test.ts | a | Devon mail index core: sqlite store, search, chunker, kind, config (explicitly requested by task, node:test) |
+| src/mail/pg-store.test.ts | a | Postgres backend test, skipped unless DEVON_TEST_PG_URL set (explicitly requested) |
