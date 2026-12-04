@@ -2,7 +2,7 @@
 
 DEVONthink MCP server for Claude Code. Zero-config setup — one command and you're done.
 
-The focused complement to DEVONthink 4.3's **built-in** MCP server. DEVONthink now ships its own MCP server covering generic search, reads, and CRUD — so Devon deliberately exposes only the **15 tools where it does something the native server can't**: smart-group and smart-rule introspection, column layouts, `.eml` header parsing, richer web capture, incremental tagging, and parameterized AI. All MIT-licensed, zero external dependencies beyond the MCP SDK. Run both servers side by side.
+The focused complement to DEVONthink 4.3's **built-in** MCP server. DEVONthink now ships its own MCP server covering generic search, reads, and CRUD — so Devon deliberately exposes only the **19 tools where it does something the native server can't**: smart-group and smart-rule introspection, column layouts, `.eml` header parsing, richer web capture, incremental tagging, and parameterized AI. All MIT-licensed, zero external dependencies beyond the MCP SDK. Run both servers side by side.
 
 ---
 
@@ -117,7 +117,7 @@ Devon does **not** compete with it. Run both:
 - **Built-in `devonthink` server** — everything generic: `search_records`,
   `get_record_text`, `get_record_properties`, `create_record`, `move_record`,
   batch operations, and all the native-only capabilities above.
-- **Devon** — the 15-tool complement below: smart-group / smart-rule
+- **Devon** — the 19-tool complement below: smart-group / smart-rule
   introspection, column layouts, `.eml` headers, richer web capture,
   incremental tagging, and parameterized AI — the things the built-in server
   can't do.
@@ -128,7 +128,7 @@ A full tool-by-tool capability differential lives in `Notes/`.
 
 ## Tools
 
-15 tools, each chosen because it does something DEVONthink's built-in MCP server can't (or does better).
+19 tools, each chosen because it does something DEVONthink's built-in MCP server can't (or does better).
 
 ### Smart groups, rules & layouts
 
@@ -475,7 +475,7 @@ kind:email from:@company.com subject:"compensation" date:2023-01-01~2024-12-31
 
 ## How it works
 
-`devon` is a standalone MCP server built on `@modelcontextprotocol/sdk`. All 15 tools are implemented from scratch under the MIT license with no external dependencies beyond the MCP SDK.
+`devon` is a standalone MCP server built on `@modelcontextprotocol/sdk`. All 19 tools are implemented from scratch under the MIT license with no external dependencies beyond the MCP SDK.
 
 The tools communicate with DEVONthink via JXA (JavaScript for Automation) executed through `osascript`. A shared JXA executor handles script construction, escaping, and result parsing. The custom tools (smart groups, smart rules, column layouts) use `PlistBuddy` and Python's `plistlib` to read DEVONthink preference and data files directly.
 
@@ -509,7 +509,7 @@ The smart group does not yet have a custom column layout saved. Use `copy_column
 
 ## Credits
 
-This project was inspired by [dvcrn](https://github.com/dvcrn)'s [mcp-server-devonthink](https://github.com/dvcrn/mcp-server-devonthink), which demonstrated the potential of DEVONthink MCP integration. Version 3.0.0 was a clean-room rewrite; from v4.0.0 Devon narrows to the 15 tools that complement DEVONthink 4.3's own built-in MCP server rather than duplicating it. All tools are independently implemented under the MIT license.
+This project was inspired by [dvcrn](https://github.com/dvcrn)'s [mcp-server-devonthink](https://github.com/dvcrn/mcp-server-devonthink), which demonstrated the potential of DEVONthink MCP integration. Version 3.0.0 was a clean-room rewrite; from v4.0.0 Devon narrows to the 19 tools that complement DEVONthink 4.3's own built-in MCP server rather than duplicating it. All tools are independently implemented under the MIT license.
 
 ---
 
