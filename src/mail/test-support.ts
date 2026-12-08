@@ -56,11 +56,15 @@ export interface FakeDt {
   mails: Record<string, RawMail[]>;
   /** database name that throws on batch read */
   failDb?: string;
+  /** error message thrown for failDb (default "boom") */
+  failMsg?: string;
 }
 
 /** Fake DEVONthink: dispatches on the /*OP:...*​/ marker of the JXA script. */
 export class FakeExecutor implements JxaExecutor {
   log: string[] = [];
+  /** index/text reads (kept apart from open/close in log) */
+  calls: string[] = [];
   constructor(public dt: FakeDt) {}
   run(script: string): { stdout: string; stderr: string } {
     const op = /\/\*OP:([a-z-]+)\*\//.exec(script)?.[1] ?? "";
@@ -81,16 +85,23 @@ export class FakeExecutor implements JxaExecutor {
       this.log.push(`close ${n}`);
       this.dt.open = this.dt.open.filter((x) => x !== n);
       out = { closed: n };
-    } else if (op === "mail-batch") {
+    } else if (op === "mail-index") {
       const db = lit("dbName");
-      if (this.dt.failDb === db) throw new Error("boom");
-      const ca = lit("curAdded");
-      const cu = lit("curUuid");
-      const size = Number(/var size = (\d+);/.exec(script)?.[1]);
-      out = (this.dt.mails[db] ?? [])
-        .filter((r) => !ca || r.added > ca || (r.added === ca && r.uuid > cu))
-        .sort((a, b) => (a.added + a.uuid < b.added + b.uuid ? -1 : 1))
-        .slice(0, size);
+      if (this.dt.failDb === db) throw new Error(this.dt.failMsg ?? "boom");
+      this.calls.push(`index ${db}`);
+      const ms = this.dt.mails[db] ?? [];
+      out = {
+        uuid: ms.map((r) => r.uuid), added: ms.map((r) => r.added), date: ms.map((r) => r.date ?? ""),
+        name: ms.map((r) => r.name ?? ""), path: ms.map((r) => r.path ?? ""),
+      };
+    } else if (op === "mail-text") {
+      const db = lit("dbName");
+      const uuids = JSON.parse(/var uuids = (\[.*\]);/.exec(script)![1]) as string[];
+      this.calls.push(`text ${uuids.join(",")}`);
+      out = uuids.map((u) => {
+        const r = (this.dt.mails[db] ?? []).find((m) => m.uuid === u)!;
+        return { uuid: u, text: r.text, rawHeaders: r.rawHeaders };
+      });
     } else throw new Error("unknown op " + op);
     return { stdout: JSON.stringify(out), stderr: "" };
   }
