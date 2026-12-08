@@ -283,6 +283,8 @@ export interface DbReport {
   missing: number;
   byKind: Record<string, number>;
   error?: string;
+  /** mails whose write failed (the rest of the database continued); retried by the next run */
+  failed?: { id: string; error: string }[];
 }
 
 export interface SyncResult {
@@ -315,6 +317,9 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
     return false;
   };
 
+  /** ids handled in this run: the same record can be reached through two databases or twice in one index */
+  const done = new Set<string>();
+
   const ingestDb = async (db: string): Promise<void> => {
     const rep = (result.databases[db] ??= newReport());
     const key = `ingest:${db}`;
@@ -336,6 +341,11 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
           continue;
         }
         if (remaining <= 0) break;
+        if (done.has(meta.uuid)) {
+          rep.skipped++;
+          continue;
+        }
+        done.add(meta.uuid);
         const raw: RawMail = { ...meta, text: texts.get(meta.uuid)?.text ?? "", rawHeaders: texts.get(meta.uuid)?.rawHeaders };
         const parsed = parseRawMail(raw, db);
         const kind = parsed.record.kind;
@@ -347,19 +357,27 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
           rep.chunks += t.length;
           continue;
         }
-        await store.upsertMail(parsed.record);
-        const ct = chunkFor(parsed, kind, opts.embedLists ?? false);
-        const chunks: MailChunkInput[] = ct.map((text, seq) => ({
-          mailId: parsed.record.id,
-          seq,
-          text,
-          source: "body",
-          vec: null,
-          model: "",
-        }));
-        await embedInto(embedder, chunks, rep, log);
-        await store.replaceChunks(parsed.record.id, chunks);
-        rep.chunks += chunks.length;
+        try {
+          const ct = chunkFor(parsed, kind, opts.embedLists ?? false);
+          const chunks: MailChunkInput[] = ct.map((text, seq) => ({
+            mailId: parsed.record.id,
+            seq,
+            text,
+            source: "body",
+            vec: null,
+            model: "",
+          }));
+          await embedInto(embedder, chunks, rep, log);
+          // chunks first: a mail row without chunks would be skipped as "already indexed" on the next run
+          await store.replaceChunks(parsed.record.id, chunks);
+          await store.upsertMail(parsed.record);
+          rep.chunks += chunks.length;
+        } catch (e) {
+          rep.indexed--;
+          rep.byKind[kind]--;
+          (rep.failed ??= []).push({ id: parsed.record.id, error: errMsg(e) });
+          log(`${db}: mail ${parsed.record.id} failed: ${errMsg(e)}`);
+        }
       }
       cursor = { added: slice[slice.length - 1].added, uuid: slice[slice.length - 1].uuid };
       if (!dryRun) await store.setState(key, JSON.stringify(cursor));

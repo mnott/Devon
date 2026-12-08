@@ -114,7 +114,8 @@ export class PgMailStore implements MailStore {
     await c.query("DELETE FROM mail_chunk WHERE mail_id = $1", [mailId]);
     for (const ch of chunks) {
       const v = ch.vec ? vecJson(ch.vec) : "";
-      await c.query("INSERT INTO mail_chunk (mail_id, seq, text, vec, model, source, emb) VALUES ($1,$2,$3,$4,$5,$6,$7::halfvec)",
+      await c.query(`INSERT INTO mail_chunk (mail_id, seq, text, vec, model, source, emb) VALUES ($1,$2,$3,$4,$5,$6,$7::halfvec)
+         ON CONFLICT (mail_id, seq) DO UPDATE SET text=EXCLUDED.text, vec=EXCLUDED.vec, model=EXCLUDED.model, source=EXCLUDED.source, emb=EXCLUDED.emb`,
         [mailId, ch.seq, strip(ch.text), v, ch.vec ? ch.model : "", ch.source, ch.vec && ch.vec.length === EMB_DIM ? v : null]);
     }
   }

@@ -82,3 +82,19 @@ test("embedder down stores chunks without vectors; backfill embeds later", async
   assert.equal(r2.backfilled, 2);
   assert.ok(store.chunks.get("U1")![0].vec);
 });
+
+test("same record in two databases is indexed once; a failing mail is recorded and the database continues", async () => {
+  const ex = new FakeExecutor({ open: ["A", "B"], archives: {}, mails: {
+    A: [raw("U1", "2024-01-01T00:00:00.000Z", PERSON), raw("U1", "2024-01-01T00:00:00.000Z", PERSON), raw("BAD", "2024-01-02T00:00:00.000Z", PERSON), raw("U3", "2024-01-03T00:00:00.000Z", PERSON)],
+    B: [raw("U1", "2024-01-01T00:00:00.000Z", PERSON)],
+  } });
+  const store = new MemStore(); let replaced = 0;
+  const orig = store.replaceChunks.bind(store);
+  store.replaceChunks = async (id, c) => { if (id === "BAD") throw new Error('duplicate key value violates unique constraint "mail_chunk_pkey"'); replaced++; return orig(id, c); };
+  const r = await syncMail({ store, embedder: new FakeEmbedder(), executor: ex });
+  assert.equal(replaced, 2);
+  assert.equal(r.databases.A.error, undefined);
+  assert.deepEqual(r.databases.A.failed?.map((f) => f.id), ["BAD"]);
+  assert.equal(r.databases.A.indexed, 2);
+  assert.deepEqual([...store.mails.keys()].sort(), ["U1", "U3"]);
+});
