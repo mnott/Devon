@@ -13,6 +13,7 @@ import { loadMailConfig, openStore } from "../../mail/config.js";
 import { OllamaEmbedder } from "../../mail/embedder.js";
 import { searchMail, mailStatus } from "../../mail/search.js";
 import { syncMail } from "../../mail/ingest.js";
+import { reclassifyKinds } from "../../mail/reclassify.js";
 
 /** osascript timeout for mail_sync scripts: 30 min covers a bulk read of a ~150k record database. */
 export const DEFAULT_SYNC_TIMEOUT_MS = 30 * 60_000;
@@ -133,7 +134,20 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
       }),
   });
 
-  return [search, status, sync, byAddress];
+  const reclassify = defineTool({
+    name: "mail_reclassify",
+    description:
+      "Reclassify \"person\" mail rows as notification/bulk using automated-sender signals (system local part, automated tokens, marketing subdomains). " +
+      "dryRun defaults to true (counts only, no writes). Reports per-kind before/after counts and the top 20 senders. " +
+      "Never demotes senders the index has mailed to (ownerWroteTo). " + CAVEAT,
+    schema: z.object({
+      dryRun: z.boolean().optional().describe("Default true: count only, no writes"),
+    }),
+    run: (args) =>
+      guard(async () => reclassifyKinds(await getStore(), { dryRun: args.dryRun !== false })),
+  });
+
+  return [search, status, sync, byAddress, reclassify];
 }
 
 export const mailTools: McpTool[] = createMailTools();

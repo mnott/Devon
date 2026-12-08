@@ -8,7 +8,7 @@
  */
 import pg from "pg";
 import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
