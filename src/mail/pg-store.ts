@@ -332,6 +332,15 @@ export class PgMailStore implements MailStore {
     };
   }
 
+  async headerPage(afterId: string, limit: number): Promise<MailRecord[]> {
+    return (await this.q("SELECT * FROM mail WHERE id > $1 ORDER BY id LIMIT $2", [afterId, limit])).rows.map(rowToMail);
+  }
+
+  async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {
+    if (!updates.length) return;
+    await this.q("UPDATE mail m SET kind = u.kind FROM unnest($1::text[], $2::text[]) AS u(id, kind) WHERE m.id = u.id", [updates.map((u) => u.id), updates.map((u) => u.kind)]);
+  }
+
   async importPage(page: { mails: MailRecord[]; chunks: MailChunkInput[] }): Promise<void> {
     const byMail = new Map<string, MailChunkInput[]>();
     for (const c of page.chunks) byMail.set(c.mailId, [...(byMail.get(c.mailId) ?? []), c]);

@@ -119,6 +119,10 @@ export interface MailStore {
   exportPage(afterId: string, limit: number): Promise<{ mails: MailRecord[]; chunks: MailChunkInput[] }>;
   /** import a page produced by exportPage (vectors kept as is) */
   importPage(page: { mails: MailRecord[]; chunks: MailChunkInput[] }): Promise<void>;
+  /** header rows only (no chunks), keyset-paged by mail id; for kind reclassification */
+  headerPage(afterId: string, limit: number): Promise<MailRecord[]>;
+  /** update the kind of existing mails */
+  setKinds(updates: { id: string; kind: MailKind }[]): Promise<void>;
   close(): Promise<void>;
 }
 
