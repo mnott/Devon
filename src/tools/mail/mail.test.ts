@@ -15,9 +15,9 @@ function setup() {
   return { store, t, tools };
 }
 
-test("four tools with caveat in descriptions", () => {
+test("five tools with caveat in descriptions", () => {
   const { tools } = setup();
-  assert.deepEqual(tools.map((x) => x.name).sort(), ["mail_by_address", "mail_search", "mail_status", "mail_sync"]);
+  assert.deepEqual(tools.map((x) => x.name).sort(), ["mail_by_address", "mail_reclassify", "mail_search", "mail_status", "mail_sync"]);
   for (const x of tools.filter((y) => y.name !== "mail_status")) assert.match(x.description, /empty result is not proof of absence/);
 });
 
