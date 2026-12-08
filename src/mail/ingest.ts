@@ -71,36 +71,71 @@ for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === n) { dbs[i].close()
 JSON.stringify({ closed: n });`;
 }
 
-export function mailBatchScript(db: string, cursor: Cursor | undefined, size: number): string {
-  return `/*OP:mail-batch*/ ${JXA_APP}
+/** Whole-array property columns of one database (one Apple event per property, not per record). */
+export interface IndexColumns {
+  uuid: string[];
+  type?: string[];
+  added?: string[];
+  date?: string[];
+  name?: string[];
+  path?: string[];
+}
+
+/**
+ * Enumerate a database with one bulk read per property (`db.contents.uuid()` ...), like
+ * rolodex tools/dt-mail-bulk.jxa. Per-record Apple events on ~150k records take hours.
+ */
+export function mailIndexScript(db: string): string {
+  return `/*OP:mail-index*/ ${JXA_APP}
 var dbName = ${jxaLiteral(db)};
-var curAdded = ${jxaLiteral(cursor?.added ?? "")};
-var curUuid = ${jxaLiteral(cursor?.uuid ?? "")};
-var size = ${size};
 var db = null;
 var dbs = app.databases();
 for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === dbName) { db = dbs[i]; break; } }
 if (!db) throw new Error("Database not open: " + dbName);
-var recs = app.search("kind:email", { in: db.root() });
-var rows = [];
-for (var j = 0; j < recs.length; j++) {
-  var r = recs[j];
-  var a = r.additionDate();
-  var iso = a ? a.toISOString() : "";
-  var u = r.uuid();
-  if (curAdded && (iso < curAdded || (iso === curAdded && u <= curUuid))) continue;
-  rows.push({ r: r, iso: iso, u: u });
+var recs = db.contents;
+function col(f) { try { var v = f(); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+function iso(a) { return a.map(function (d) { return d && d.toISOString ? d.toISOString() : ""; }); }
+var uuid = col(function () { return recs.uuid(); });
+JSON.stringify({
+  uuid: uuid,
+  type: col(function () { return recs.recordType(); }),
+  added: iso(col(function () { return recs.additionDate(); })),
+  date: iso(col(function () { return recs.creationDate(); })),
+  name: col(function () { return recs.name(); }),
+  path: col(function () { return recs.path(); })
+});`;
 }
-rows.sort(function (x, y) { return x.iso < y.iso ? -1 : x.iso > y.iso ? 1 : (x.u < y.u ? -1 : x.u > y.u ? 1 : 0); });
-rows = rows.slice(0, size);
-JSON.stringify(rows.map(function (x) {
-  var r = x.r;
+
+/** Body text for the given records (only the ones about to be ingested). */
+export function mailTextScript(db: string, uuids: string[]): string {
+  return `/*OP:mail-text*/ ${JXA_APP}
+var dbName = ${jxaLiteral(db)};
+var uuids = ${JSON.stringify(uuids)};
+var db = null;
+var dbs = app.databases();
+for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === dbName) { db = dbs[i]; break; } }
+if (!db) throw new Error("Database not open: " + dbName);
+JSON.stringify(uuids.map(function (u) {
   var t = "";
-  try { t = r.plainText() || ""; } catch (e) {}
-  var d = null; try { d = r.creationDate(); } catch (e) {}
-  var p = null; try { p = r.path(); } catch (e) {}
-  return { uuid: x.u, added: x.iso, date: d ? d.toISOString() : "", name: r.name(), path: p, text: t.slice(0, ${BODY_CAP}) };
+  try { var r = app.getRecordWithUuid(u, { in: db }); t = r.plainText() || ""; } catch (e) {}
+  return { uuid: u, text: t.slice(0, ${BODY_CAP}) };
 }));`;
+}
+
+/** Zip property columns into records, keep emails after `cursor`, oldest first. A missing column leaves its field empty. */
+export function zipIndex(c: IndexColumns, cursor?: Cursor): Omit<RawMail, "text">[] {
+  const rows: Omit<RawMail, "text">[] = [];
+  const curAdded = cursor?.added ?? "";
+  const curUuid = cursor?.uuid ?? "";
+  for (let i = 0; i < c.uuid.length; i++) {
+    if (c.type && c.type[i] !== undefined && c.type[i] !== "email") continue;
+    const uuid = c.uuid[i];
+    const added = c.added?.[i] ?? "";
+    if (curAdded && (added < curAdded || (added === curAdded && uuid <= curUuid))) continue;
+    rows.push({ uuid, added, date: c.date?.[i] ?? "", name: c.name?.[i] ?? "", path: c.path?.[i] || undefined });
+  }
+  rows.sort((x, y) => (x.added < y.added ? -1 : x.added > y.added ? 1 : x.uuid < y.uuid ? -1 : x.uuid > y.uuid ? 1 : 0));
+  return rows;
 }
 
 function runJson<T>(executor: JxaExecutor, script: string): T {
@@ -112,14 +147,16 @@ export function listOpenDatabases(executor: JxaExecutor): string[] {
   return runJson<string[]>(executor, listOpenDatabasesScript()) ?? [];
 }
 
-/** Read the next batch of mail records after `cursor` from one OPEN database. */
-export function readMailBatch(
-  executor: JxaExecutor,
-  db: string,
-  cursor?: Cursor,
-  size: number = BATCH_DEFAULT,
-): RawMail[] {
-  return runJson<RawMail[]>(executor, mailBatchScript(db, cursor, size)) ?? [];
+/** All mail records of one OPEN database after `cursor` (oldest first), without body text. */
+export function readMailIndex(executor: JxaExecutor, db: string, cursor?: Cursor): Omit<RawMail, "text">[] {
+  const cols = runJson<IndexColumns>(executor, mailIndexScript(db));
+  return cols ? zipIndex(cols, cursor) : [];
+}
+
+/** Body text (and, for fakes, raw headers) of the given records. */
+export function readMailTexts(executor: JxaExecutor, db: string, uuids: string[]): Map<string, { text: string; rawHeaders?: string }> {
+  const rows = runJson<{ uuid: string; text: string; rawHeaders?: string }[]>(executor, mailTextScript(db, uuids)) ?? [];
+  return new Map(rows.map((r) => [r.uuid, r]));
 }
 
 // ---------------------------------------------------------------- parsing
@@ -230,6 +267,8 @@ export interface SyncOptions {
   embedLists?: boolean;
   /** embed chunks stored without vectors */
   backfill?: boolean;
+  /** ignore the saved checkpoint and walk the whole database (already indexed mails are skipped by id) */
+  full?: boolean;
   /** absolute epoch ms after which to stop */
   deadline?: number;
   log?: (msg: string) => void;
@@ -280,32 +319,37 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
     const rep = (result.databases[db] ??= newReport());
     const key = `ingest:${db}`;
     const saved = await store.getState(key);
-    let cursor: Cursor | undefined = saved ? (JSON.parse(saved) as Cursor) : undefined;
-    while (!stop()) {
+    let cursor: Cursor | undefined = saved && !opts.full ? (JSON.parse(saved) as Cursor) : undefined;
+    const index = readMailIndex(executor, db, cursor);
+    let pos = 0;
+    while (pos < index.length && !stop()) {
       const want = remaining === Infinity ? batchSize : Math.min(batchSize, Math.max(remaining, 1));
-      const raws = readMailBatch(executor, db, cursor, want);
-      if (raws.length === 0) break;
-      const missing = new Set(await store.missingIds(raws.map((r) => r.uuid)));
-      for (const raw of raws) {
+      const slice = index.slice(pos, pos + want);
+      pos += slice.length;
+      const missing = new Set(await store.missingIds(slice.map((r) => r.uuid)));
+      const need = slice.filter((r) => missing.has(r.uuid)).map((r) => r.uuid);
+      const texts = need.length ? readMailTexts(executor, db, need) : new Map();
+      for (const meta of slice) {
         rep.read++;
-        if (!missing.has(raw.uuid)) {
+        if (!missing.has(meta.uuid)) {
           rep.skipped++;
           continue;
         }
         if (remaining <= 0) break;
+        const raw: RawMail = { ...meta, text: texts.get(meta.uuid)?.text ?? "", rawHeaders: texts.get(meta.uuid)?.rawHeaders };
         const parsed = parseRawMail(raw, db);
         const kind = parsed.record.kind;
         rep.byKind[kind] = (rep.byKind[kind] ?? 0) + 1;
         remaining--;
         rep.indexed++;
         if (dryRun) {
-          const texts = chunkFor(parsed, kind, opts.embedLists ?? false);
-          rep.chunks += texts.length;
+          const t = chunkFor(parsed, kind, opts.embedLists ?? false);
+          rep.chunks += t.length;
           continue;
         }
         await store.upsertMail(parsed.record);
-        const texts = chunkFor(parsed, kind, opts.embedLists ?? false);
-        const chunks: MailChunkInput[] = texts.map((text, seq) => ({
+        const ct = chunkFor(parsed, kind, opts.embedLists ?? false);
+        const chunks: MailChunkInput[] = ct.map((text, seq) => ({
           mailId: parsed.record.id,
           seq,
           text,
@@ -317,13 +361,9 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
         await store.replaceChunks(parsed.record.id, chunks);
         rep.chunks += chunks.length;
       }
-      cursor = {
-        added: raws[raws.length - 1].added,
-        uuid: raws[raws.length - 1].uuid,
-      };
+      cursor = { added: slice[slice.length - 1].added, uuid: slice[slice.length - 1].uuid };
       if (!dryRun) await store.setState(key, JSON.stringify(cursor));
       log(`${db}: ${rep.read} read, ${rep.indexed} new`);
-      if (raws.length < want) break;
     }
   };
 

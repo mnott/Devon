@@ -7,12 +7,20 @@
 import { z } from "zod";
 import { defineTool } from "../../jxa/types.js";
 import type { McpTool } from "../../jxa/types.js";
-import type { JxaExecutor } from "../../jxa/executor.js";
+import { OsascriptExecutor, type JxaExecutor } from "../../jxa/executor.js";
 import type { Embedder, MailStore } from "../../mail/types.js";
 import { loadMailConfig, openStore } from "../../mail/config.js";
 import { OllamaEmbedder } from "../../mail/embedder.js";
 import { searchMail, mailStatus } from "../../mail/search.js";
 import { syncMail } from "../../mail/ingest.js";
+
+/** osascript timeout for mail_sync scripts: 30 min covers a bulk read of a ~150k record database. */
+export const DEFAULT_SYNC_TIMEOUT_MS = 30 * 60_000;
+
+export function syncTimeoutMs(arg?: number): number {
+  const env = Number(process.env.DEVON_MAIL_TIMEOUT_MS);
+  return arg ?? (Number.isFinite(env) && env > 0 ? env : DEFAULT_SYNC_TIMEOUT_MS);
+}
 
 export interface MailToolDeps {
   store?: MailStore;
@@ -69,7 +77,7 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
   const sync = defineTool({
     name: "mail_sync",
     description:
-      "Ingest mail from DEVONthink into the Devon mail index (incremental, resumable). " +
+      "Ingest mail from DEVONthink into the Devon mail index (incremental: only records added since the per-database checkpoint unless `full`; resumable). " +
       "Reads currently OPEN databases only; closed archive databases are opened (one at a time, then closed again) " +
       "only when listed in `archives`. dryRun defaults to true and only counts per database and kind. " +
       "backfill embeds chunks stored without vectors. " + CAVEAT,
@@ -80,14 +88,17 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
       backfill: z.boolean().optional().describe("Embed chunks that have no vector yet"),
       embedLists: z.boolean().optional().describe("Also chunk/embed list, bulk, notification, calendar mails"),
       dryRun: z.boolean().optional().describe("Default true: count only, no writes, no embedding"),
+      full: z.boolean().optional().describe("Ignore the per-database checkpoint and walk everything (default: only records added since the checkpoint)"),
+      timeoutMs: z.number().int().positive().optional().describe(`Per-script osascript timeout in ms (default env DEVON_MAIL_TIMEOUT_MS or ${DEFAULT_SYNC_TIMEOUT_MS})`),
     }),
-    run: (args, executor) =>
+    run: (args) =>
       guard(() =>
         getStore().then(async (s) =>
           syncMail({
             store: s,
             embedder: getEmbedder(),
-            executor: deps.executor ?? executor,
+            executor: deps.executor ?? new OsascriptExecutor({ timeout: syncTimeoutMs(args.timeoutMs) }),
+            full: args.full,
             databases: args.databases,
             archives: args.archives,
             limit: args.limit,
