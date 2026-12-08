@@ -163,6 +163,48 @@ test("kind classification", () => {
   assert.equal(classifyKind({ from: "a@x.com", contentType: "text/calendar; method=REQUEST" }), "calendar");
   assert.equal(classifyKind({ from: "a@x.com", subject: "Accepted: Meeting" }), "calendar");
   assert.equal(classifyKind({ from: "a@x.com", to: ["1@a.b", "2@a.b", "3@a.b"], cc: ["4@a.b", "5@a.b"] }), "broadcast");
+  assert.equal(classifyKind({ from: "jobalerts-noreply@example.com", to: ["me@y.com"] }), "notification");
+  assert.equal(classifyKind({ from: "no_reply@email.example.com", to: ["me@y.com"] }), "notification");
+  assert.equal(classifyKind({ from: "dmarcreport@example.com", to: ["me@y.com"] }), "notification");
+  assert.equal(classifyKind({ from: "robots@example.com", to: ["me@y.com"] }), "notification");
+  assert.equal(classifyKind({ from: "messages-noreply@example.com", to: ["me@y.com"] }), "notification");
+  assert.equal(classifyKind({ from: "newsletter@info.example.com", to: ["me@y.com"] }), "bulk");
+  assert.equal(classifyKind({ from: "updates@example.com", to: ["me@y.com"] }), "bulk");
+  assert.equal(classifyKind({ from: "x@alerts.example.com", to: ["me@y.com"] }), "bulk");
+  assert.equal(classifyKind({ from: "jane.doe@example.com", to: ["me@y.com"] }), "person");
+  assert.equal(classifyKind({ from: "jane@info.com", to: ["me@y.com"] }), "person");
+  assert.equal(classifyKind({ from: "newsletter@info.example.com" }, true), "person");
+});
+
+test("reclassify", async () => {
+  const { MemStore } = await import("./test-support.js");
+  const { reclassifyKinds } = await import("./reclassify.js");
+  const store = new MemStore();
+  const mkRow = (id: string, fromAddr: string, kind: MailKind, to: string[] = ["me@y.com"]) => ({
+    id, db: "Mail", dtUuid: `U-${id}`, date: "2026-01-10", subject: `s ${id}`, fromAddr, fromName: "", to, cc: [], threadId: "", kind,
+  });
+  await store.upsertMail(mkRow("1", "jobalerts-noreply@example.com", "person"));
+  await store.upsertMail(mkRow("2", "jobalerts-noreply@example.com", "person"));
+  await store.upsertMail(mkRow("3", "newsletter@info.example.com", "person"));
+  await store.upsertMail(mkRow("4", "jane.doe@example.com", "person"));
+  await store.upsertMail(mkRow("5", "me@y.com", "person", ["newsletter@info.example.com"]));
+  await store.upsertMail(mkRow("6", "x@y.com", "bulk"));
+
+  const dry = await reclassifyKinds(store, { dryRun: true });
+  assert.equal(dry.dryRun, true);
+  assert.equal(dry.scanned, 6);
+  assert.equal(dry.changed, 2);
+  assert.equal(store.mails.get("1")!.kind, "person");
+  assert.equal(dry.topSenders[0].sender, "jobalerts-noreply@example.com");
+  assert.equal(dry.topSenders[0].kind, "notification");
+  assert.equal(dry.topSenders[0].mails, 2);
+
+  const applied = await reclassifyKinds(store, { dryRun: false });
+  assert.equal(applied.after.notification, 2);
+  assert.equal(store.mails.get("1")!.kind, "notification");
+  assert.equal(store.mails.get("2")!.kind, "notification");
+  assert.equal(store.mails.get("3")!.kind, "person"); // written to by me@y.com
+  assert.equal(store.mails.get("6")!.kind, "bulk");
 });
 
 test("config: 0600 file, 0700 dir, keeps other keys, defaults, env pg override", async () => {

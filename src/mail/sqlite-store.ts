@@ -11,7 +11,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { MailChunkInput, MailFilter, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -241,6 +241,15 @@ export class SqliteMailStore implements MailStore {
       }
     }
     return { mails: rows.map(rowToMail), chunks };
+  }
+
+  async headerPage(afterId: string, limit: number): Promise<MailRecord[]> {
+    return (this.db.prepare("SELECT * FROM mail WHERE id > ? ORDER BY id LIMIT ?").all(afterId, limit) as Row[]).map(rowToMail);
+  }
+
+  async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {
+    const st = this.db.prepare("UPDATE mail SET kind = ? WHERE id = ?");
+    this.db.transaction(() => { for (const u of updates) st.run(u.kind, u.id); })();
   }
 
   async importPage(page: { mails: MailRecord[]; chunks: MailChunkInput[] }): Promise<void> {

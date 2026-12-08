@@ -8,7 +8,7 @@
  */
 import pg from "pg";
 import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -330,6 +330,15 @@ export class PgMailStore implements MailStore {
       mails: rows.map(rowToMail),
       chunks: cr.map((c) => ({ mailId: String(c.mail_id), seq: Number(c.seq), text: String(c.text), source: String(c.source), vec: parseVec(c.vec), model: String(c.model) })),
     };
+  }
+
+  async headerPage(afterId: string, limit: number): Promise<MailRecord[]> {
+    return (await this.q("SELECT * FROM mail WHERE id > $1 ORDER BY id LIMIT $2", [afterId, limit])).rows.map(rowToMail);
+  }
+
+  async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {
+    if (!updates.length) return;
+    await this.q("UPDATE mail m SET kind = u.kind FROM unnest($1::text[], $2::text[]) AS u(id, kind) WHERE m.id = u.id", [updates.map((u) => u.id), updates.map((u) => u.kind)]);
   }
 
   async importPage(page: { mails: MailRecord[]; chunks: MailChunkInput[] }): Promise<void> {

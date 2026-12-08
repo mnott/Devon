@@ -45,6 +45,10 @@ export class MemStore implements MailStore {
   async getState(k: string): Promise<string | undefined> { return this.state.get(k); }
   async setState(k: string, v: string): Promise<void> { this.writes++; this.state.set(k, v); }
   async exportPage(): Promise<{ mails: MailRecord[]; chunks: MailChunkInput[] }> { return { mails: [], chunks: [] }; }
+  async headerPage(after: string, limit: number): Promise<MailRecord[]> {
+    return [...this.mails.values()].filter((m) => m.id > after).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit);
+  }
+  async setKinds(u: { id: string; kind: MailRecord["kind"] }[]): Promise<void> { for (const x of u) { const m = this.mails.get(x.id); if (m) m.kind = x.kind; } }
   async importPage(): Promise<void> {}
   async close(): Promise<void> {}
 }

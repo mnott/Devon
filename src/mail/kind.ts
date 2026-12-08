@@ -18,6 +18,11 @@ const PLATFORM_SENDERS = new Set([
   "teams.microsoft.com", "docusign.net", "facebookmail.com", "jira.com", "sharepointonline.com",
 ]);
 const SYSTEM_LOCAL_RE = /^(noreply|no-reply|donotreply|do-not-reply|don\.not\.reply|noreplies|notifications?|mailer|maildaemon|postmaster|bounce[s]?|abuse|spam|auto[s]?response|robot)\b/i;
+// automated tokens anywhere in the local part (split on . _ - +): jobalerts-noreply, no_reply, dmarcreport
+const SYSTEM_TOKEN_RE = /(?:^|[._+-])(?:no[-_.]?reply|do[-_.]?not[-_.]?reply|noreplies|notifications?|alerts?|jobalerts?|mailer|robots?|dmarcreport|digest)(?:$|[._+-])/i;
+const BULK_TOKEN_RE = /(?:^|[._+-])(?:newsletters?|updates|news|marketing)(?:$|[._+-])/i;
+// marketing sender subdomain (needs 3+ labels so "info.com" is not hit)
+const MARKETING_SUBDOMAIN_RE = /^(?:alerts?|info|email|mail|news|newsletter|mailing)\.[^.]+\.[^.]+/i;
 const CAL_PREFIX_RE = /^\s*(accepted|declined|tentative|invitation|updated invitation|canceled|cancelled|angenommen|abgelehnt|einladung|aktualisierte einladung|abgesagt|accepté|refusé|annulé)\s*:/i;
 
 function firstAddr(raw: string | undefined): { addr: string; domain: string } {
@@ -33,7 +38,19 @@ export function isSystemSender(from: string | undefined): boolean {
   return SYSTEM_LOCAL_RE.test(addr.split("@")[0] ?? "") || PLATFORM_SENDERS.has(domain);
 }
 
-export function classifyKind(h: KindHeaders): MailKind {
+/** Automated-sender signal beyond the anchored system local part; never applies to an address the owner has written to. */
+export function automatedSenderKind(from: string | undefined, ownerWroteTo = false): "notification" | "bulk" | undefined {
+  if (ownerWroteTo) return undefined;
+  const { addr, domain } = firstAddr(from);
+  if (!addr) return undefined;
+  const local = addr.split("@")[0] ?? "";
+  if (SYSTEM_TOKEN_RE.test(local)) return "notification";
+  if (BULK_TOKEN_RE.test(local) || MARKETING_SUBDOMAIN_RE.test(domain)) return "bulk";
+  return undefined;
+}
+
+/** `ownerWroteTo`: the owner (or anyone in the index) has mailed this sender address, so token/subdomain signals are ignored. */
+export function classifyKind(h: KindHeaders, ownerWroteTo = false): MailKind {
   const ct = (h.contentType ?? "").toLowerCase();
   if (/text\/calendar/.test(ct) || /method\s*=\s*(request|reply|cancel)/.test(ct)) return "calendar";
   if (CAL_PREFIX_RE.test((h.subject ?? "").trim())) return "calendar";
@@ -44,6 +61,8 @@ export function classifyKind(h: KindHeaders): MailKind {
   const auto = (h.autoSubmitted ?? "").trim().toLowerCase();
   if (auto && auto !== "no") return "notification";
   if (isSystemSender(h.from)) return "notification";
+  const auto2 = automatedSenderKind(h.from, ownerWroteTo);
+  if (auto2) return auto2;
 
   const rcpt = [...(h.to ?? []), ...(h.cc ?? [])].join(",").match(/@/g)?.length ?? 0;
   if (rcpt >= 5) return "broadcast";
