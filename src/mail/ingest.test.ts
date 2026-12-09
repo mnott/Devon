@@ -117,3 +117,42 @@ test("probe passes the short timeout to the executor", async () => {
   await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex, dryRun: true });
   assert.deepEqual(seen, [15000]);
 });
+
+const slow = (ms: number): Embedder => ({ model: "m", dim: 8, async embed(t: string[]): Promise<Float32Array[]> { await new Promise((r) => setTimeout(r, ms)); return t.map(() => new Float32Array(8)); } });
+const order = (ex: FakeExecutor): string[] => ex.calls.filter((c) => c.startsWith("text ")).flatMap((c) => c.slice(5).split(","));
+
+test("newest first: newest mail before older, inbox database before archive-like database", async () => {
+  const ex = new FakeExecutor({
+    open: ["Archive", "Eingang"],
+    archives: {},
+    mails: {
+      Archive: [raw("A1", "2020-01-01T00:00:00.000Z", PERSON)],
+      Eingang: [raw("E1", "2024-01-01T00:00:00.000Z", PERSON), raw("E2", "2024-01-02T00:00:00.000Z", PERSON)],
+    },
+  });
+  const store = new MemStore();
+  await store.setState("ingest:Eingang", JSON.stringify({ added: "2023-01-01T00:00:00.000Z", uuid: "x" }));
+  await syncMail({ store, embedder: new FakeEmbedder(), executor: ex, batchSize: 1 });
+  assert.deepEqual(order(ex), ["E2", "E1", "A1"]);
+});
+
+test("budget stop returns partial with checkpoint and remaining, next run continues, new mail comes first", async () => {
+  const mails = [1, 2, 3, 4].map((i) => raw(`M${i}`, `2024-01-0${i}T00:00:00.000Z`, PERSON));
+  const dt = { open: ["Mail"], archives: {}, mails: { Mail: mails } };
+  const store = new MemStore();
+  const ex = new FakeExecutor(dt);
+  const r = await syncMail({ store, embedder: slow(60), executor: ex, batchSize: 1, deadline: Date.now() + 30 });
+  assert.equal(r.partial, true); assert.equal(r.stoppedBy, "deadline");
+  assert.equal(r.databases.Mail.indexed, 1); assert.equal(r.databases.Mail.remaining, 3);
+  assert.ok(store.mails.has("M4")); assert.ok(JSON.parse(store.state.get("ingest:Mail")!).top);
+  // new mail arrives between runs
+  mails.push(raw("M5", "2024-01-05T00:00:00.000Z", PERSON));
+  const ex2 = new FakeExecutor(dt);
+  const r2 = await syncMail({ store, embedder: new FakeEmbedder(), executor: ex2, batchSize: 1 });
+  assert.equal(r2.partial, undefined);
+  assert.deepEqual(order(ex2), ["M5", "M3", "M2", "M1"]);
+  assert.equal(store.mails.size, 5);
+  assert.deepEqual(JSON.parse(store.state.get("ingest:Mail")!), { added: "2024-01-05T00:00:00.000Z", uuid: "M5" });
+  const r3 = await syncMail({ store, embedder: new FakeEmbedder(), executor: new FakeExecutor(dt) });
+  assert.equal(r3.databases.Mail.indexed, 0);
+});

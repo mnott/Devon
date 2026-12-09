@@ -19,6 +19,17 @@ export interface Cursor {
   /** ISO added date of the last ingested record */
   added: string;
   uuid: string;
+  /**
+   * Newest-first walk in progress: everything <= (added, uuid) is done, plus the range
+   * [floor, top]. Records above top (new) and below floor (backlog) are still to do.
+   */
+  top?: { added: string; uuid: string };
+  floor?: { added: string; uuid: string };
+}
+
+type Pos = { added: string; uuid: string };
+function cmpPos(a: Pos, b: Pos): number {
+  return a.added < b.added ? -1 : a.added > b.added ? 1 : a.uuid < b.uuid ? -1 : a.uuid > b.uuid ? 1 : 0;
 }
 
 /** One mail record as returned by the JXA batch script. */
@@ -141,7 +152,7 @@ JSON.stringify(uuids.map(function (u) {
 }));`;
 }
 
-/** Zip property columns into records, keep emails after `cursor`, oldest first. A missing column leaves its field empty. */
+/** Zip property columns into records, keep emails after `cursor`, oldest first (callers reverse for newest-first). A missing column leaves its field empty. */
 export function zipIndex(c: IndexColumns, cursor?: Cursor): Omit<RawMail, "text">[] {
   const rows: Omit<RawMail, "text">[] = [];
   const curAdded = cursor?.added ?? "";
@@ -306,6 +317,8 @@ export interface DbReport {
   error?: string;
   /** mails whose write failed (the rest of the database continued); retried by the next run */
   failed?: { id: string; error: string }[];
+  /** records of this database still to do when the run stopped early (estimate) */
+  remaining?: number;
 }
 
 export interface SyncResult {
@@ -313,6 +326,10 @@ export interface SyncResult {
   databases: Record<string, DbReport>;
   backfilled: number;
   stoppedBy?: "limit" | "deadline";
+  /** true when the time budget ran out: checkpoints are saved, the next run continues (a success, not an error) */
+  partial?: boolean;
+  /** databases not started because the run stopped first */
+  notStarted?: string[];
 }
 
 function newReport(): DbReport {
@@ -345,8 +362,19 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
     const rep = (result.databases[db] ??= newReport());
     const key = `ingest:${db}`;
     const saved = await store.getState(key);
-    let cursor: Cursor | undefined = saved && !opts.full ? (JSON.parse(saved) as Cursor) : undefined;
-    const index = readMailIndex(executor, db, cursor);
+    const state: Cursor | undefined = saved && !opts.full ? (JSON.parse(saved) as Cursor) : undefined;
+    const base: Cursor | undefined = state ? { added: state.added, uuid: state.uuid } : undefined;
+    let top = state?.top;
+    let floor = state?.floor;
+    // newest first: new mail above the checkpoint, then the older backlog; the finished range is skipped
+    const index = readMailIndex(executor, db, base)
+      .reverse()
+      .filter((r) => !(top && floor && cmpPos(r, floor) >= 0 && cmpPos(r, top) <= 0));
+    const save = async (finished: boolean): Promise<void> => {
+      if (dryRun || !top) return;
+      const next: Cursor = finished ? { added: top.added, uuid: top.uuid } : { ...(base ?? { added: "", uuid: "" }), top, floor };
+      await store.setState(key, JSON.stringify(next));
+    };
     let pos = 0;
     while (pos < index.length && !stop()) {
       const want = remaining === Infinity ? batchSize : Math.min(batchSize, Math.max(remaining, 1));
@@ -400,10 +428,20 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
           log(`${db}: mail ${parsed.record.id} failed: ${errMsg(e)}`);
         }
       }
-      cursor = { added: slice[slice.length - 1].added, uuid: slice[slice.length - 1].uuid };
-      if (!dryRun) await store.setState(key, JSON.stringify(cursor));
+      const first: Pos = { added: slice[0].added, uuid: slice[0].uuid };
+      const last: Pos = { added: slice[slice.length - 1].added, uuid: slice[slice.length - 1].uuid };
+      if (!top || !floor) {
+        top = first;
+        floor = last;
+      } else {
+        if (cmpPos(first, top) > 0) top = first;
+        if (cmpPos(last, floor) < 0) floor = last;
+      }
+      await save(false);
       log(`${db}: ${rep.read} read, ${rep.indexed} new`);
     }
+    if (pos >= index.length) await save(true);
+    else rep.remaining = index.length - pos;
   };
 
   const unreachable = probeDevonthink(executor, opts.probeTimeoutMs);
@@ -418,10 +456,21 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
 
   const scopes: { name: string; close?: boolean }[] = [];
   const open = opts.databases ?? listOpenDatabases(executor);
-  for (const name of open) scopes.push({ name });
+  // databases with the newest ingested mail first (inbox before archives); never-synced ones last
+  const newest = new Map<string, string>();
+  for (const name of open) {
+    const raw = opts.full ? undefined : await store.getState(`ingest:${name}`);
+    const c = raw ? (JSON.parse(raw) as Cursor) : undefined;
+    newest.set(name, c ? (c.top?.added ?? c.added) : "");
+  }
+  const ordered = [...open].sort((x, y) => (newest.get(x)! < newest.get(y)! ? 1 : newest.get(x)! > newest.get(y)! ? -1 : 0));
+  for (const name of ordered) scopes.push({ name });
 
   for (const s of scopes) {
-    if (stop()) break;
+    if (stop()) {
+      (result.notStarted ??= []).push(s.name);
+      continue;
+    }
     try {
       await ingestDb(s.name);
     } catch (e) {
@@ -454,6 +503,7 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
   }
 
   if (opts.backfill && !dryRun) result.backfilled = await backfillVectors(store, embedder, opts.limit, opts.deadline, log);
+  if (result.stoppedBy === "deadline") result.partial = true;
   return result;
 }
 
