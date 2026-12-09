@@ -156,3 +156,15 @@ test("budget stop returns partial with checkpoint and remaining, next run contin
   const r3 = await syncMail({ store, embedder: new FakeEmbedder(), executor: new FakeExecutor(dt) });
   assert.equal(r3.databases.Mail.indexed, 0);
 });
+
+test("inbox is not starved by a database with a backlog in progress (budget spent on the big one)", async () => {
+  const big = [1, 2, 3, 4].map((i) => raw(`B${i}`, `2024-01-0${i}T00:00:00.000Z`, PERSON));
+  const dt = { open: ["Big", "Eingang"], archives: {}, mails: { Big: big, Eingang: [raw("E1", "2024-02-01T00:00:00.000Z", PERSON)] } };
+  const store = new MemStore();
+  // Big: partial walk in progress (top B4 done, backlog below); Eingang never synced
+  await store.setState("ingest:Big", JSON.stringify({ added: "", uuid: "", top: { added: "2024-01-04T00:00:00.000Z", uuid: "B4" }, floor: { added: "2024-01-04T00:00:00.000Z", uuid: "B4" } }));
+  const ex = new FakeExecutor(dt);
+  const r = await syncMail({ store, embedder: new FakeEmbedder(), executor: ex, batchSize: 1, limit: 1 });
+  assert.equal(r.databases.Eingang?.indexed, 1);
+  assert.ok(store.mails.has("E1"));
+});
