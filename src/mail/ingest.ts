@@ -456,14 +456,20 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
 
   const scopes: { name: string; close?: boolean }[] = [];
   const open = opts.databases ?? listOpenDatabases(executor);
-  // databases with the newest ingested mail first (inbox before archives); never-synced ones last
+  // databases without a backlog walk in progress first (inbox: new mail only), newest ingested first, never-synced last;
+  // databases still mid-backlog go after them so a huge archive cannot eat the whole budget and starve the inbox
   const newest = new Map<string, string>();
+  const midBacklog = new Map<string, boolean>();
   for (const name of open) {
     const raw = opts.full ? undefined : await store.getState(`ingest:${name}`);
     const c = raw ? (JSON.parse(raw) as Cursor) : undefined;
     newest.set(name, c ? (c.top?.added ?? c.added) : "");
+    midBacklog.set(name, !!(c?.top && c?.floor));
   }
-  const ordered = [...open].sort((x, y) => (newest.get(x)! < newest.get(y)! ? 1 : newest.get(x)! > newest.get(y)! ? -1 : 0));
+  const ordered = [...open].sort((x, y) => {
+    if (midBacklog.get(x) !== midBacklog.get(y)) return midBacklog.get(x) ? 1 : -1;
+    return newest.get(x)! < newest.get(y)! ? 1 : newest.get(x)! > newest.get(y)! ? -1 : 0;
+  });
   for (const name of ordered) scopes.push({ name });
 
   for (const s of scopes) {
