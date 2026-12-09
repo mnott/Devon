@@ -53,6 +53,25 @@ export function listOpenDatabasesScript(): string {
 JSON.stringify(app.databases().map(function (d) { return d.name(); }));`;
 }
 
+/** Reachability probe: a trivial Apple event, run before any long bulk read. */
+export function probeScript(): string {
+  return `/*OP:probe*/ ${JXA_APP}
+app.name();`;
+}
+
+export const PROBE_TIMEOUT_MS = 15_000;
+export const UNREACHABLE_MSG = "DEVONthink not reachable from this process (launchd/AppleEvents)";
+
+/** Returns an error message when DEVONthink does not answer within the timeout, else undefined. */
+export function probeDevonthink(executor: JxaExecutor, timeoutMs = PROBE_TIMEOUT_MS): string | undefined {
+  try {
+    executor.run(probeScript(), { timeoutMs });
+    return undefined;
+  } catch (e) {
+    return `${UNREACHABLE_MSG}: ${errMsg(e).split("\n")[0].slice(0, 200)}`;
+  }
+}
+
 export function openArchiveScript(path: string): string {
   return `/*OP:open-archive*/ ${JXA_APP}
 var p = ${jxaLiteral(path)};
@@ -252,6 +271,8 @@ export function parseRawMail(raw: RawMail, db: string): ParsedMail {
 // ---------------------------------------------------------------- sync
 
 export interface SyncOptions {
+  /** timeout of the DEVONthink reachability probe (default 15 s) */
+  probeTimeoutMs?: number;
   store: MailStore;
   embedder: Embedder;
   executor: JxaExecutor;
@@ -384,6 +405,16 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
       log(`${db}: ${rep.read} read, ${rep.indexed} new`);
     }
   };
+
+  const unreachable = probeDevonthink(executor, opts.probeTimeoutMs);
+  if (unreachable) {
+    for (const n of [...(opts.databases ?? []), ...(opts.archives ?? [])].concat(opts.databases?.length || opts.archives?.length ? [] : ["DEVONthink"])) {
+      (result.databases[n] ??= newReport()).error = unreachable;
+    }
+    log(unreachable);
+    if (opts.backfill && !dryRun) result.backfilled = await backfillVectors(store, embedder, opts.limit, opts.deadline, log);
+    return result;
+  }
 
   const scopes: { name: string; close?: boolean }[] = [];
   const open = opts.databases ?? listOpenDatabases(executor);

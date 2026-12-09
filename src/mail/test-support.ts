@@ -62,6 +62,8 @@ export interface FakeDt {
   failDb?: string;
   /** error message thrown for failDb (default "boom") */
   failMsg?: string;
+  /** probe throws (DEVONthink unreachable) */
+  unreachable?: boolean;
 }
 
 /** Fake DEVONthink: dispatches on the /*OP:...*​/ marker of the JXA script. */
@@ -69,6 +71,7 @@ export class FakeExecutor implements JxaExecutor {
   log: string[] = [];
   /** index/text reads (kept apart from open/close in log) */
   calls: string[] = [];
+  probes = 0;
   constructor(public dt: FakeDt) {}
   run(script: string): { stdout: string; stderr: string } {
     const op = /\/\*OP:([a-z-]+)\*\//.exec(script)?.[1] ?? "";
@@ -77,7 +80,11 @@ export class FakeExecutor implements JxaExecutor {
       return m ? (JSON.parse(m[1]) as string) : "";
     };
     let out: unknown;
-    if (op === "list-dbs") out = this.dt.open;
+    if (op === "probe") {
+      this.probes++;
+      if (this.dt.unreachable) throw new Error("Not connected to DEVONthink");
+      out = "DEVONthink 3";
+    } else if (op === "list-dbs") out = this.dt.open;
     else if (op === "open-archive") {
       const p = lit("p");
       const name = this.dt.archives[p];

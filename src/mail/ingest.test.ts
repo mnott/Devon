@@ -98,3 +98,22 @@ test("same record in two databases is indexed once; a failing mail is recorded a
   assert.equal(r.databases.A.indexed, 2);
   assert.deepEqual([...store.mails.keys()].sort(), ["U1", "U3"]);
 });
+
+test("unreachable DEVONthink fails fast per database, no bulk read", async () => {
+  const ex = mk(); ex.dt.unreachable = true;
+  const r = await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex, databases: ["Mail"], archives: ["/a/old.dtBase2"] });
+  assert.equal(ex.probes, 1);
+  assert.match(r.databases["Mail"].error!, /DEVONthink not reachable from this process \(launchd\/AppleEvents\)/);
+  assert.match(r.databases["/a/old.dtBase2"].error!, /not reachable/);
+  const r2 = await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex });
+  assert.match(r2.databases["DEVONthink"].error!, /not reachable/);
+  assert.equal(ex.calls.length, 0);
+});
+
+test("probe passes the short timeout to the executor", async () => {
+  const seen: (number | undefined)[] = [];
+  const ex = mk(); const orig = ex.run.bind(ex);
+  ex.run = (s, o) => { if (s.includes("OP:probe")) seen.push(o?.timeoutMs); return orig(s); };
+  await syncMail({ store: new MemStore(), embedder: new FakeEmbedder(), executor: ex, dryRun: true });
+  assert.deepEqual(seen, [15000]);
+});

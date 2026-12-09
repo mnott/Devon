@@ -16,7 +16,8 @@ export interface JxaResult {
 
 /** Injectable interface for JXA execution */
 export interface JxaExecutor {
-  run(script: string): JxaResult;
+  /** `opts.timeoutMs` overrides the executor's default timeout for this one call. */
+  run(script: string, opts?: { timeoutMs?: number }): JxaResult;
 }
 
 /** Default buffer limit: 50 MB (prevents OOM on large DB queries) */
@@ -37,13 +38,13 @@ export class OsascriptExecutor implements JxaExecutor {
     this.maxBuffer = opts?.maxBuffer ?? MAX_BUFFER;
   }
 
-  run(script: string): JxaResult {
+  run(script: string, opts?: { timeoutMs?: number }): JxaResult {
     try {
       const stdout = execSync(
         `osascript -l JavaScript -e ${shellQuote(script)}`,
         {
           encoding: "utf-8",
-          timeout: this.timeout,
+          timeout: opts?.timeoutMs ?? this.timeout,
           maxBuffer: this.maxBuffer,
           // Capture stderr separately so DEVONthink deprecation warnings don't crash
           stdio: ["pipe", "pipe", "pipe"],
