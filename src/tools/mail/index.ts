@@ -18,6 +18,9 @@ import { reclassifyKinds } from "../../mail/reclassify.js";
 /** osascript timeout for mail_sync scripts: 30 min covers a bulk read of a ~150k record database. */
 export const DEFAULT_SYNC_TIMEOUT_MS = 30 * 60_000;
 
+/** default mail_sync time budget: stays inside a 120 min caller limit */
+export const DEFAULT_BUDGET_MIN = 100;
+
 export function syncTimeoutMs(arg?: number): number {
   const env = Number(process.env.DEVON_MAIL_TIMEOUT_MS);
   return arg ?? (Number.isFinite(env) && env > 0 ? env : DEFAULT_SYNC_TIMEOUT_MS);
@@ -78,7 +81,7 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
   const sync = defineTool({
     name: "mail_sync",
     description:
-      "Ingest mail from DEVONthink into the Devon mail index (incremental: only records added since the per-database checkpoint unless `full`; resumable). " +
+      "Ingest mail from DEVONthink into the Devon mail index (incremental, newest mail first, then older backlog; resumable per-database checkpoints; stops at budgetMin and reports partial). " +
       "Reads currently OPEN databases only; closed archive databases are opened (one at a time, then closed again) " +
       "only when listed in `archives`. dryRun defaults to true and only counts per database and kind. " +
       "backfill embeds chunks stored without vectors. " + CAVEAT,
@@ -90,6 +93,7 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
       embedLists: z.boolean().optional().describe("Also chunk/embed list, bulk, notification, calendar mails"),
       dryRun: z.boolean().optional().describe("Default true: count only, no writes, no embedding"),
       full: z.boolean().optional().describe("Ignore the per-database checkpoint and walk everything (default: only records added since the checkpoint)"),
+      budgetMin: z.number().positive().optional().describe("Time budget in minutes (default 100): when spent, stops after the current batch, saves checkpoints and returns partial:true with remaining per database; the next run continues"),
       timeoutMs: z.number().int().positive().optional().describe(`Per-script osascript timeout in ms (default env DEVON_MAIL_TIMEOUT_MS or ${DEFAULT_SYNC_TIMEOUT_MS})`),
     }),
     run: (args) =>
@@ -106,6 +110,7 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
             backfill: args.backfill,
             embedLists: args.embedLists,
             dryRun: args.dryRun ?? true,
+            deadline: Date.now() + (args.budgetMin ?? DEFAULT_BUDGET_MIN) * 60_000,
           }),
         ),
       ),
