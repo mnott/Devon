@@ -315,3 +315,27 @@ test("sqlite search: rolodex ranking by default, rrf on request", async () => {
   assert.equal(f[0].mailId, "a");
   await s.close(); rmSync(dir, { recursive: true });
 });
+
+test("status ignores empty/future dates; repairDbNames fixes hex-shard db from dt_database (sqlite)", async () => {
+  const { s, dir } = await fixture();
+  await put(s, mk("f1", { date: "2032-10-27T17:18:47.000Z" }), ["future"], false);
+  await put(s, mk("e1", { date: "" }), ["empty"], false);
+  await put(s, mk("h1", { db: "3f" }), ["shard"], false);
+  await put(s, mk("h2", { db: "a" }), ["shard no name"], false);
+  const raw = (s as unknown as { db: { prepare(q: string): { run(...a: unknown[]): void } } }).db;
+  raw.prepare("UPDATE mail SET dt_database = ? WHERE id = ?").run("DevonThinkMail", "h1");
+  raw.prepare("UPDATE mail SET dt_database = '' WHERE id = ?").run("h2");
+  const st = await s.status(emb.model);
+  assert.equal(st.newest, "2026-01-10");
+  assert.equal(st.oldest, "2024-03-03");
+  assert.equal(st.implausibleDates, 2);
+  const dry = await s.repairDbNames(false);
+  assert.deepEqual([dry.executed, dry.badRows, dry.fixable, dry.unresolved, dry.byDb], [false, 2, 1, 1, { DevonThinkMail: 1 }]);
+  assert.equal((await s.status(emb.model)).byDb["3f"], 1);
+  const ex = await s.repairDbNames(true);
+  assert.equal(ex.fixable, 1);
+  const by = (await s.status(emb.model)).byDb;
+  assert.deepEqual([by["3f"], by.DevonThinkMail, by.a], [undefined, 1, 1]);
+  assert.equal((await s.repairDbNames(true)).fixable, 0); // idempotent
+  await s.close(); rmSync(dir, { recursive: true });
+});

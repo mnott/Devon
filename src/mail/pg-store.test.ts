@@ -38,3 +38,31 @@ test("postgres store: init, upsert, hybrid search, filters, export", async (t) =
     await s.close();
   }
 });
+
+test("postgres store: status ignores empty/future dates; repairDbNames", async (t) => {
+  if (!url) return t.skip("DEVON_TEST_PG_URL not set");
+  const emb = new FakeEmbedder(768);
+  const s = new PgMailStore({ backend: "postgres", postgresUrl: url, postgresSchema: `devon_test_${process.pid}_r`, embedder: { url: "", model: emb.model, dim: 768 } });
+  try {
+    await s.init();
+    const mk = (id: string, o: Partial<MailRecord>): MailRecord => ({ id, db: "Mail", dtUuid: `U-${id}`, date: "2026-01-10", subject: "s", fromAddr: "alice@acme.com", fromName: "Alice", to: [], cc: [], threadId: "", kind: "person", ...o });
+    for (const m of [mk("a", { date: "2024-03-03" }), mk("f", { date: "2032-10-27T17:18:47.000Z" }), mk("e", { date: "" }), mk("h1", { db: "3f" }), mk("h2", { db: "a" })]) await s.upsertMail(m);
+    const q = (sql: string, p: unknown[]) => (s as unknown as { q(s: string, p: unknown[]): Promise<unknown> }).q(sql, p);
+    await q("UPDATE mail SET dt_database = $1 WHERE id = $2", ["DevonThinkMail", "h1"]);
+    await q("UPDATE mail SET dt_database = '' WHERE id = $1", ["h2"]);
+    const st = await s.status(emb.model);
+    assert.equal(st.newest, "2026-01-10");
+    assert.equal(st.oldest, "2024-03-03");
+    assert.equal(st.implausibleDates, 2);
+    const dry = await s.repairDbNames(false);
+    assert.deepEqual([dry.badRows, dry.fixable, dry.unresolved, dry.byDb], [2, 1, 1, { DevonThinkMail: 1 }]);
+    assert.equal((await s.status(emb.model)).byDb["3f"], 1);
+    await s.repairDbNames(true);
+    const by = (await s.status(emb.model)).byDb;
+    assert.deepEqual([by["3f"], by.DevonThinkMail, by.a], [undefined, 1, 1]);
+    assert.equal((await s.repairDbNames(true)).fixable, 0);
+  } finally {
+    await s.dropSchema();
+    await s.close();
+  }
+});

@@ -70,6 +70,13 @@ async function main(): Promise<void> {
       break;
     }
 
+    case "mail-repair-db": {
+      const { runRepairDbCli } = await import("./mail/repair-db.js");
+      const { openStore } = await import("./mail/config.js");
+      process.exit(await runRepairDbCli(process.argv.slice(3), () => openStore()));
+      break;
+    }
+
     case "version":
     case "--version":
     case "-v": {
@@ -86,6 +93,7 @@ async function main(): Promise<void> {
           "  serve    Start the MCP server (default if no command given)",
           "  setup    Interactive first-time setup — configures ~/.claude.json",
           "  mail-migrate  Copy the rolodex mail index into Devon (dry-run unless --execute)",
+          "  mail-repair-db  Set db from dt_database where db is a hex shard (dry-run unless --execute)",
           "  version  Print the version",
           "",
         ].join("\n")
