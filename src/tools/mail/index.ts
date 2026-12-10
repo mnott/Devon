@@ -152,7 +152,16 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
       guard(async () => reclassifyKinds(await getStore(), { dryRun: args.dryRun !== false })),
   });
 
-  return [search, status, sync, byAddress, reclassify];
+  const repairDb = defineTool({
+    name: "mail_repair_db",
+    description:
+      "Repair mail rows whose db is a rolodex hex shard (e.g. \"3f\") by taking the DEVONthink database name from dt_database. " +
+      "dryRun defaults to true (counts only, no writes). Idempotent. " + CAVEAT,
+    schema: z.object({ dryRun: z.boolean().optional().describe("Default true: count only, no writes") }),
+    run: (args) => guard(async () => (await getStore()).repairDbNames(args.dryRun === false)),
+  });
+
+  return [search, status, sync, byAddress, reclassify, repairDb];
 }
 
 export const mailTools: McpTool[] = createMailTools();

@@ -7,8 +7,8 @@
  * every connection gets search_path "<schema>, public" because the pgvector types live in public.
  */
 import pg from "pg";
-import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
+import type { MailChunkInput, MailFilter, DbRepairReport, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -303,14 +303,14 @@ export class PgMailStore implements MailStore {
 
   async status(configuredModel: string): Promise<MailStatus> {
     const group = async (sql: string): Promise<Record<string, number>> => Object.fromEntries((await this.q(sql)).rows.map((r) => [String(r.k), Number(r.n)]));
-    const mm = (await this.q("SELECT COUNT(*) AS n, MIN(date) AS lo, MAX(date) AS hi FROM mail")).rows[0];
+    const mm = (await this.q("SELECT COUNT(*) AS n, MIN(date) FILTER (WHERE date <> '' AND date <= $1) AS lo, MAX(date) FILTER (WHERE date <> '' AND date <= $1) AS hi, COUNT(*) FILTER (WHERE date = '' OR date > $1) AS bad FROM mail", [maxPlausibleDate()])).rows[0];
     const cc = (await this.q("SELECT COUNT(*) AS n, SUM(CASE WHEN vec <> '' THEN 1 ELSE 0 END) AS e FROM mail_chunk")).rows[0];
     const nochunk = (await this.q("SELECT COUNT(*) AS n FROM mail m WHERE NOT EXISTS (SELECT 1 FROM mail_chunk c WHERE c.mail_id = m.id)")).rows[0];
     return finishStatus({
       backend: "postgres", location: this.location(), mails: Number(mm.n), chunks: Number(cc.n), embeddedChunks: Number(cc.e ?? 0),
       mailsWithoutChunks: Number(nochunk.n), byKind: await group("SELECT kind AS k, COUNT(*) AS n FROM mail GROUP BY kind"),
       models: await group("SELECT model AS k, COUNT(*) AS n FROM mail_chunk WHERE vec <> '' GROUP BY model"),
-      oldest: String(mm.lo ?? ""), newest: String(mm.hi ?? ""), byDb: await group("SELECT db AS k, COUNT(*) AS n FROM mail GROUP BY db"),
+      oldest: String(mm.lo ?? ""), newest: String(mm.hi ?? ""), implausibleDates: Number(mm.bad ?? 0), byDb: await group("SELECT db AS k, COUNT(*) AS n FROM mail GROUP BY db"),
     }, configuredModel);
   }
 
@@ -334,6 +334,17 @@ export class PgMailStore implements MailStore {
 
   async headerPage(afterId: string, limit: number): Promise<MailRecord[]> {
     return (await this.q("SELECT * FROM mail WHERE id > $1 ORDER BY id LIMIT $2", [afterId, limit])).rows.map(rowToMail);
+  }
+
+  async repairDbNames(execute: boolean): Promise<DbRepairReport> {
+    const shard = "db ~* '^[0-9a-f]{1,2}$'";
+    const fix = `${shard} AND dt_database <> '' AND dt_database !~* '^[0-9a-f]{1,2}$'`;
+    const bad = Number((await this.q(`SELECT COUNT(*) AS n FROM mail WHERE ${shard}`)).rows[0].n);
+    const by = (await this.q(`SELECT dt_database AS k, COUNT(*) AS n FROM mail WHERE ${fix} GROUP BY dt_database`)).rows;
+    const byDb = Object.fromEntries(by.map((r) => [String(r.k), Number(r.n)]));
+    const fixable = Object.values(byDb).reduce((a, b) => a + b, 0);
+    if (execute && fixable) await this.q(`UPDATE mail SET db = dt_database WHERE ${fix}`);
+    return { executed: execute, badRows: bad, fixable, unresolved: bad - fixable, byDb };
   }
 
   async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {

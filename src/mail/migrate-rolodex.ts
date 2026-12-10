@@ -5,6 +5,7 @@
  * mail_person (rolodex graph) is never copied.
  */
 
+import { resolveDbName } from "./common.js";
 import type { MailChunkInput, MailIndexConfig, MailKind, MailRecord, MailStore } from "./types.js";
 
 export interface SourceCounts {
@@ -163,7 +164,7 @@ function arr(v: unknown): string[] {
 
 function toRecord(r: Record<string, unknown>): MailRecord {
   return {
-    id: String(r.id), db: String(r.db ?? ""), dtUuid: String(r.dt_uuid ?? ""), date: String(r.date ?? ""),
+    id: String(r.id), db: resolveDbName(String(r.db ?? ""), String(r.dt_database ?? "")), dtUuid: String(r.dt_uuid ?? ""), date: String(r.date ?? ""),
     subject: String(r.subject ?? ""), fromAddr: String(r.from_addr ?? ""), fromName: String(r.from_name ?? ""),
     to: arr(r.to_json), cc: arr(r.cc_json), threadId: String(r.thread_id ?? ""), kind: String(r.kind ?? "") as MailKind,
   };
@@ -247,6 +248,9 @@ const BODY_COLS = ["mail_id", "text_clean", "quoted_stripped", "lang", "body_has
 const ATT_COLS = ["mail_id", "seq", "filename", "mime", "size", "content_hash", "text_extracted_at"];
 const RUN_COLS = ["id", "started_at", "finished_at", "pid", "host", "heartbeat_at"];
 
+/** db column of the copy: rolodex hex shards ("3f") are replaced by dt_database when that holds the real name */
+const DB_NAME_SQL = "CASE WHEN db ~* '^[0-9a-f]{1,2}$' AND dt_database <> '' AND dt_database !~* '^[0-9a-f]{1,2}$' THEN dt_database ELSE db END";
+
 export interface SqlCopyResult { mails: number; chunks: number; }
 
 /**
@@ -269,7 +273,7 @@ export async function copyBySql(
     if (hi === null || hi === undefined) break;
     const range = [after, String(hi)];
     const m = await db.query(
-      `INSERT INTO ${t}.mail (${list(MAIL_COLS)}) SELECT ${list(MAIL_COLS)} FROM ${f}.mail WHERE id > $1 AND id <= $2 ON CONFLICT (id) DO NOTHING`, range);
+      `INSERT INTO ${t}.mail (${list(MAIL_COLS)}) SELECT ${list(MAIL_COLS.map((c) => (c === "db" ? DB_NAME_SQL : c)))} FROM ${f}.mail WHERE id > $1 AND id <= $2 ON CONFLICT (id) DO NOTHING`, range);
     mails += (m as unknown as { rowCount?: number }).rowCount ?? 0;
     // vectors only for the configured model (or all with --keep-vectors); others copied as text
     const keep = "($3::boolean OR model = $4)";

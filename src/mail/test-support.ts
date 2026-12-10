@@ -1,6 +1,6 @@
 /** Test helpers: in-memory MailStore and a canned-JSON fake JXA executor. */
 import type { JxaExecutor } from "../jxa/executor.js";
-import type { MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
+import type { DbRepairReport, MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
 import type { RawMail } from "./ingest.js";
 
 export class MemStore implements MailStore {
@@ -39,7 +39,7 @@ export class MemStore implements MailStore {
       backend: "sqlite", location: ":memory:", mails: this.mails.size, chunks: all.length,
       embeddedChunks: all.filter((c) => c.vec).length, missingChunks: all.filter((c) => !c.vec).length,
       mailsWithoutChunks: [...this.mails.keys()].filter((i) => !(this.chunks.get(i)?.length)).length,
-      byKind, models: {}, configuredModel: model, modelMismatch: false, oldest: "", newest: "", byDb: {},
+      byKind, models: {}, configuredModel: model, modelMismatch: false, oldest: "", newest: "", implausibleDates: 0, byDb: {},
     };
   }
   async getState(k: string): Promise<string | undefined> { return this.state.get(k); }
@@ -48,6 +48,7 @@ export class MemStore implements MailStore {
   async headerPage(after: string, limit: number): Promise<MailRecord[]> {
     return [...this.mails.values()].filter((m) => m.id > after).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit);
   }
+  async repairDbNames(execute: boolean): Promise<DbRepairReport> { return { executed: execute, badRows: 0, fixable: 0, unresolved: 0, byDb: {} }; }
   async setKinds(u: { id: string; kind: MailRecord["kind"] }[]): Promise<void> { for (const x of u) { const m = this.mails.get(x.id); if (m) m.kind = x.kind; } }
   async importPage(): Promise<void> {}
   async close(): Promise<void> {}

@@ -33,6 +33,18 @@ export function mailConds(f: MailFilter, p: (v: unknown) => string): string[] {
 
 export const MAIL_COLS = ["id", "db", "dt_uuid", "date", "added", "subject", "from_addr", "from_name", "to_json", "cc_json", "in_reply_to", "thread_id", "size", "kind", "dt_location", "dt_tags", "dt_label", "dt_flagged", "dt_database", "dt_meta_at", "dt_path"] as const;
 
+/** rolodex wrote a 1-2 char hex shard of the item uuid into `db`; real DEVONthink database names never look like that. */
+export function isShardDb(db: string): boolean { return /^[0-9a-f]{1,2}$/i.test(db); }
+
+/** The DEVONthink database name for a row: `db` unless it is a hex shard and dt_database holds the name. */
+export function resolveDbName(db: string, dtDatabase?: string): string {
+  const d = (dtDatabase ?? "").trim();
+  return isShardDb(db) && d && !isShardDb(d) ? d : db;
+}
+
+/** Plausible mail dates: non-empty and not later than now + 1 day (ISO string compare). */
+export function maxPlausibleDate(now = new Date()): string { return new Date(now.getTime() + 86_400_000).toISOString(); }
+
 export function mailValues(m: MailRecord): unknown[] {
   return [m.id, m.db, m.dtUuid, m.date, m.date, m.subject, m.fromAddr, m.fromName, JSON.stringify(m.to), JSON.stringify(m.cc), "", m.threadId, 0, m.kind, "", "[]", "", 0, m.db, "", ""];
 }
@@ -155,7 +167,7 @@ export function cosine(a: Float32Array, b: Float32Array): number {
 
 /** Pick the checked-in status fields common to both stores. */
 export function finishStatus(
-  base: { backend: "sqlite" | "postgres"; location: string; mails: number; chunks: number; embeddedChunks: number; mailsWithoutChunks: number; byKind: Record<string, number>; models: Record<string, number>; oldest: string; newest: string; byDb: Record<string, number> },
+  base: { backend: "sqlite" | "postgres"; location: string; mails: number; chunks: number; embeddedChunks: number; mailsWithoutChunks: number; byKind: Record<string, number>; models: Record<string, number>; oldest: string; newest: string; implausibleDates: number; byDb: Record<string, number> },
   configuredModel: string,
 ) {
   return {

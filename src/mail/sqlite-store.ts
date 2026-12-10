@@ -10,8 +10,8 @@
 import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
+import type { MailChunkInput, MailFilter, DbRepairReport, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -212,14 +212,15 @@ export class SqliteMailStore implements MailStore {
   async status(configuredModel: string): Promise<MailStatus> {
     const one = (sql: string): Row => this.db.prepare(sql).get() as Row;
     const group = (sql: string): Record<string, number> => Object.fromEntries((this.db.prepare(sql).all() as Row[]).map((r) => [String(r.k), Number(r.n)]));
-    const mm = one("SELECT COUNT(*) AS n, MIN(date) AS lo, MAX(date) AS hi FROM mail");
+    const cut = maxPlausibleDate().replace(/'/g, "");
+    const mm = one(`SELECT COUNT(*) AS n, MIN(CASE WHEN date <> '' AND date <= '${cut}' THEN date END) AS lo, MAX(CASE WHEN date <> '' AND date <= '${cut}' THEN date END) AS hi, SUM(CASE WHEN date = '' OR date > '${cut}' THEN 1 ELSE 0 END) AS bad FROM mail`);
     const cc = one("SELECT COUNT(*) AS n, SUM(CASE WHEN vec IS NOT NULL THEN 1 ELSE 0 END) AS e FROM mail_chunk");
     const nochunk = one("SELECT COUNT(*) AS n FROM mail m WHERE NOT EXISTS (SELECT 1 FROM mail_chunk c WHERE c.mail_id = m.id)");
     return finishStatus({
       backend: "sqlite", location: this.file, mails: Number(mm.n), chunks: Number(cc.n), embeddedChunks: Number(cc.e ?? 0),
       mailsWithoutChunks: Number(nochunk.n), byKind: group("SELECT kind AS k, COUNT(*) AS n FROM mail GROUP BY kind"),
       models: group("SELECT model AS k, COUNT(*) AS n FROM mail_chunk WHERE vec IS NOT NULL GROUP BY model"),
-      oldest: String(mm.lo ?? ""), newest: String(mm.hi ?? ""), byDb: group("SELECT db AS k, COUNT(*) AS n FROM mail GROUP BY db"),
+      oldest: String(mm.lo ?? ""), newest: String(mm.hi ?? ""), implausibleDates: Number(mm.bad ?? 0), byDb: group("SELECT db AS k, COUNT(*) AS n FROM mail GROUP BY db"),
     }, configuredModel);
   }
 
@@ -245,6 +246,17 @@ export class SqliteMailStore implements MailStore {
 
   async headerPage(afterId: string, limit: number): Promise<MailRecord[]> {
     return (this.db.prepare("SELECT * FROM mail WHERE id > ? ORDER BY id LIMIT ?").all(afterId, limit) as Row[]).map(rowToMail);
+  }
+
+  async repairDbNames(execute: boolean): Promise<DbRepairReport> {
+    const hex = (c: string) => `(length(${c}) BETWEEN 1 AND 2 AND ${c} NOT GLOB '*[^0-9a-fA-F]*')`;
+    const fix = `${hex("db")} AND dt_database <> '' AND NOT ${hex("dt_database")}`;
+    const bad = Number((this.db.prepare(`SELECT COUNT(*) AS n FROM mail WHERE ${hex("db")}`).get() as Row).n);
+    const by = this.db.prepare(`SELECT dt_database AS k, COUNT(*) AS n FROM mail WHERE ${fix} GROUP BY dt_database`).all() as Row[];
+    const byDb = Object.fromEntries(by.map((r) => [String(r.k), Number(r.n)]));
+    const fixable = Object.values(byDb).reduce((a, b) => a + b, 0);
+    if (execute && fixable) this.db.prepare(`UPDATE mail SET db = dt_database WHERE ${fix}`).run();
+    return { executed: execute, badRows: bad, fixable, unresolved: bad - fixable, byDb };
   }
 
   async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {

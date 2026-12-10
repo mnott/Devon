@@ -87,8 +87,23 @@ export interface MailStatus {
   /** model currently configured; mismatch with `models` means stale vectors */
   configuredModel: string;
   modelMismatch: boolean;
+  /** min/max over plausible dates only (non-empty, not after now + 1 day) */
   oldest: string;
   newest: string;
+  /** rows with an empty or future date, excluded from oldest/newest */
+  implausibleDates: number;
+  byDb: Record<string, number>;
+}
+
+export interface DbRepairReport {
+  executed: boolean;
+  /** rows whose db is a hex shard */
+  badRows: number;
+  /** of those, rows with a usable dt_database */
+  fixable: number;
+  /** badRows - fixable: left untouched */
+  unresolved: number;
+  /** rows changed (execute) or that would change (dry-run), per resulting database name */
   byDb: Record<string, number>;
 }
 
@@ -123,6 +138,8 @@ export interface MailStore {
   headerPage(afterId: string, limit: number): Promise<MailRecord[]>;
   /** update the kind of existing mails */
   setKinds(updates: { id: string; kind: MailKind }[]): Promise<void>;
+  /** set db from dt_database for rows whose db is a hex shard; dry-run unless execute */
+  repairDbNames(execute: boolean): Promise<DbRepairReport>;
   close(): Promise<void>;
 }
 
