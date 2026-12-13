@@ -102,30 +102,48 @@ export class DtMatcher {
   }
 }
 
-/** Bulk read of the email records of one open database (one Apple event per property). */
-export function dtExportScript(db: string): string {
-  return `/*OP:resolve-dt*/ ${JXA_APP}
+export const DT_CHUNK = 5000;
+const DT_COLS = ["type", "name", "url", "date", "added", "path", "location"] as const;
+
+const dbHead = (db: string): string => `${JXA_APP}
 var dbName = ${jxaLiteral(db)};
 var db = null;
 var dbs = app.databases();
 for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === dbName) { db = dbs[i]; break; } }
 if (!db) throw new Error("Database not open: " + dbName);
-var recs = db.contents;
-function col(f) { try { var v = f(); return Array.isArray(v) ? v : []; } catch (e) { return []; } }
+var recs = db.contents;`;
+
+/** Record count of one open database. */
+export function dtCountScript(db: string): string {
+  return `/*OP:resolve-dt-count*/ ${dbHead(db)}
+JSON.stringify(recs.length);`;
+}
+
+/**
+ * Bulk read of records [start, end) of one open database (one Apple event per property and chunk). A column that
+ * fails is reported in `errors` instead of being silently emptied.
+ */
+export function dtExportScript(db: string, start = 0, end = DT_CHUNK): string {
+  return `/*OP:resolve-dt*/ ${dbHead(db)}
+var s = ${Math.trunc(start)}, e = ${Math.trunc(end)};
+var sl = recs.byRange(recs.at(s), recs.at(e - 1));
+var errors = {};
+function col(n, f) { try { var v = f(); return Array.isArray(v) ? v : []; } catch (x) { errors[n] = String(x && x.message || x); return []; } }
 function iso(a) { return a.map(function (d) { return d && d.toISOString ? d.toISOString() : ""; }); }
 JSON.stringify({
-  uuid: col(function () { return recs.uuid(); }),
-  type: col(function () { return recs.recordType(); }),
-  name: col(function () { return recs.name(); }),
-  url: col(function () { return recs.url(); }),
-  date: iso(col(function () { return recs.creationDate(); })),
-  added: iso(col(function () { return recs.additionDate(); })),
-  path: col(function () { return recs.path(); }),
-  location: col(function () { return recs.location(); })
+  uuid: sl.uuid(),
+  type: col("type", function () { return sl.recordType(); }),
+  name: col("name", function () { return sl.name(); }),
+  url: col("url", function () { return sl.url(); }),
+  date: iso(col("date", function () { return sl.creationDate(); })),
+  added: iso(col("added", function () { return sl.additionDate(); })),
+  path: col("path", function () { return sl.path(); }),
+  location: col("location", function () { return sl.location(); }),
+  errors: errors
 });`;
 }
 
-interface DtCols { uuid: string[]; type?: string[]; name?: string[]; url?: string[]; date?: string[]; added?: string[]; path?: string[]; location?: string[] }
+interface DtCols { uuid: string[]; type?: string[]; name?: string[]; url?: string[]; date?: string[]; added?: string[]; path?: string[]; location?: string[]; errors?: Record<string, string> }
 
 export function zipDt(db: string, c: DtCols): DtRec[] {
   const out: DtRec[] = [];
@@ -147,6 +165,8 @@ export interface ResolveReport {
   urlByDb: Record<string, number>;
   msgidByDb: Record<string, number>;
   failedDbs: string[];
+  /** per database: export column -> first error (column came back empty) */
+  columnErrors: Record<string, Record<string, string>>;
 }
 
 export function formatResolve(r: ResolveReport): string[] {
@@ -157,6 +177,7 @@ export function formatResolve(r: ResolveReport): string[] {
     `unresolved (left as is): ${r.unresolved}`,
     `records with url: ${Object.values(r.urlByDb).reduce((a, b) => a + b, 0)} (${kv(r.urlByDb)})`,
     `records with url msgid: ${Object.values(r.msgidByDb).reduce((a, b) => a + b, 0)} (${kv(r.msgidByDb)})`,
+    ...Object.entries(r.columnErrors).flatMap(([db, c]) => Object.entries(c).map(([k, e]) => `column ${k} failed for ${db}: ${e}`)),
     ...(r.failedDbs.length ? [`databases that failed to export: ${r.failedDbs.join(", ")}`] : []),
     ...(r.executed ? [] : ["DRY-RUN: nothing written; re-run with --execute."]),
   ];
@@ -174,22 +195,30 @@ export async function resolveDtLinks(
   const failedDbs: string[] = [];
   const urlByDb: Record<string, number> = {};
   const msgidByDb: Record<string, number> = {};
+  const columnErrors: Record<string, Record<string, string>> = {};
   for (const n of names) {
     try {
-      const cols = JSON.parse(executor.run(dtExportScript(n), { timeoutMs: 30 * 60_000 }).stdout.trim() || "null") as DtCols | null;
-      if (cols) {
+      const run = (script: string): string => executor.run(script, { timeoutMs: 30 * 60_000 }).stdout.trim();
+      const total = Number(JSON.parse(run(dtCountScript(n)) || "0"));
+      let urls = 0, msgids = 0;
+      for (let at = 0; at < total; at += DT_CHUNK) {
+        const cols = JSON.parse(run(dtExportScript(n, at, Math.min(total, at + DT_CHUNK))) || "null") as DtCols | null;
+        if (!cols) continue;
+        for (const [k, msg] of Object.entries(cols.errors ?? {})) (columnErrors[n] ??= {})[k] ??= msg;
         const recs = zipDt(n, cols);
-        urlByDb[n] = recs.filter((r) => r.url).length;
-        msgidByDb[n] = recs.filter((r) => messageIdFromUrl(r.url)).length;
+        urls += recs.filter((r) => r.url).length;
+        msgids += recs.filter((r) => messageIdFromUrl(r.url)).length;
         idx.add(recs);
       }
+      urlByDb[n] = urls;
+      msgidByDb[n] = msgids;
       o.log?.(`resolve-dt: ${n}: ${idx.size} records indexed so far`);
     } catch (e) {
       failedDbs.push(n);
       o.log?.(`resolve-dt: ${n}: export failed, skipped: ${String((e as Error).message ?? e).slice(0, 160)}`);
     }
   }
-  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs };
+  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs, columnErrors };
   let after = "";
   for (;;) {
     const page = await store.unlinkedPage(after, 1000);
