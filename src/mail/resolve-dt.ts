@@ -152,11 +152,12 @@ var dbs = app.databases(), sel = [];
 for (var i = 0; i < dbs.length; i++) { if (names.indexOf(dbs[i].name()) >= 0) sel.push(dbs[i]); }
 function s(f) { try { return String(f() || ""); } catch (e) { return ""; } }
 ${JXA_IS_EMAIL}
+var errs = [];
 function find(q) {
   var hits = [];
   for (var j = 0; j < sel.length; j++) {
     var r = [];
-    try { r = app.search(q, { in: sel[j] }) || []; } catch (e) { r = []; }
+    try { r = app.search(q, { in: sel[j].root() }) || []; } catch (e) { errs.push(String(e && e.message || e)); r = []; }
     for (var k = 0; k < r.length; k++) {
       var rec = r[k];
       var t = s(function () { return rec.recordType(); });
@@ -174,7 +175,7 @@ for (var n = 0; n < ids.length; n++) {
   var h = find("url:~" + (at >= 0 ? id.slice(0, at) : id));
   if (h.length) out[id] = h;
 }
-JSON.stringify(out);`;
+JSON.stringify({ hits: out, errors: errs });`;
 }
 
 /** Accept only hits whose url carries exactly this Message-ID; several -> prefer a mail database, else none. */
@@ -215,6 +216,8 @@ export interface ResolveReport {
   searchHits: number;
   /** per database: export column -> first error (column came back empty) */
   columnErrors: Record<string, Record<string, string>>;
+  /** url search errors (search threw for a database) */
+  searchErrors: string[];
 }
 
 export function formatResolve(r: ResolveReport): string[] {
@@ -226,6 +229,7 @@ export function formatResolve(r: ResolveReport): string[] {
     `records with url: ${Object.values(r.urlByDb).reduce((a, b) => a + b, 0)} (${kv(r.urlByDb)})`,
     `records with url msgid: ${Object.values(r.msgidByDb).reduce((a, b) => a + b, 0)} (${kv(r.msgidByDb)})`,
     `url search: ${r.searched} rows searched, ${r.searchHits} found`,
+    ...(r.searchErrors.length ? [`url search errors: ${r.searchErrors.length} (first: ${r.searchErrors[0]})`] : []),
     ...Object.entries(r.columnErrors).flatMap(([db, c]) => Object.entries(c).map(([k, e]) => `column ${k} failed for ${db}: ${e}`)),
     ...(r.failedDbs.length ? [`databases that failed to export: ${r.failedDbs.join(", ")}`] : []),
     ...(r.executed ? [] : ["DRY-RUN: nothing written; re-run with --execute."]),
@@ -264,7 +268,7 @@ export async function resolveDtLinks(
       o.log?.(`resolve-dt: ${n}: export failed, skipped: ${String((e as Error).message ?? e).slice(0, 160)}`);
     }
   }
-  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs, columnErrors, searched: 0, searchHits: 0 };
+  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs, columnErrors, searched: 0, searchHits: 0, searchErrors: [] };
   const misses: MailRecord[] = [];
   const stamp = now().toISOString();
   let after = "";
@@ -292,9 +296,11 @@ export async function resolveDtLinks(
   if (searchDbs.length) {
     for (let i = 0; i < ids.length; i += SEARCH_BATCH) {
       try {
-        const res = JSON.parse(executor.run(dtSearchScript(ids.slice(i, i + SEARCH_BATCH), searchDbs), { timeoutMs: 30 * 60_000 }).stdout.trim() || "{}") as Record<string, (DtSearchHit & { url?: string })[]>;
-        for (const [k, hs] of Object.entries(res)) { const h = Array.isArray(hs) ? pickExact(k, hs) : undefined; if (h) found.set(k, h); }
+        const res = JSON.parse(executor.run(dtSearchScript(ids.slice(i, i + SEARCH_BATCH), searchDbs), { timeoutMs: 30 * 60_000 }).stdout.trim() || "{}") as { hits?: Record<string, (DtSearchHit & { url?: string })[]>; errors?: string[] };
+        for (const [k, hs] of Object.entries(res.hits ?? {})) { const h = Array.isArray(hs) ? pickExact(k, hs) : undefined; if (h) found.set(k, h); }
+        for (const e of res.errors ?? []) rep.searchErrors.push(e);
       } catch (e) {
+        rep.searchErrors.push(String((e as Error).message ?? e).slice(0, 160));
         o.log?.(`resolve-dt: url search batch ${i / SEARCH_BATCH} failed: ${String((e as Error).message ?? e).slice(0, 160)}`);
       }
       o.log?.(`resolve-dt: url search ${Math.min(ids.length, i + SEARCH_BATCH)}/${ids.length}, ${found.size} found`);
