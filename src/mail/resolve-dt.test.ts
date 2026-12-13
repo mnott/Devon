@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { JxaExecutor } from "../jxa/executor.js";
-import { resolveDtLinks, normSubject, messageIdFromUrl, type DtRec } from "./resolve-dt.js";
+import { resolveDtLinks, formatResolve, DT_CHUNK, normSubject, messageIdFromUrl, type DtRec } from "./resolve-dt.js";
 import { MemStore } from "./test-support.js";
 import type { MailRecord } from "./types.js";
 
@@ -9,16 +9,21 @@ const mk = (id: string, subject: string, date: string): MailRecord => ({
   id, db: "3f", dtUuid: "", date, subject, fromAddr: "a@b.c", fromName: "", to: [], cc: [], threadId: "", kind: "person",
 });
 
-function fake(dbs: Record<string, Partial<DtRec>[]>): JxaExecutor {
+function fake(dbs: Record<string, Partial<DtRec>[]>, failCols: Record<string, string> = {}): JxaExecutor {
   return {
     run(script: string) {
       if (script.includes("/*OP:list-dbs*/")) return { stdout: JSON.stringify(Object.keys(dbs)), stderr: "" };
       const db = /var dbName = "([^"]+)"/.exec(script)![1]!;
-      const r = dbs[db]!;
+      const all = dbs[db]!;
+      if (script.includes("/*OP:resolve-dt-count*/")) return { stdout: String(all.length), stderr: "" };
+      const [s, e] = /var s = (\d+), e = (\d+);/.exec(script)!.slice(1).map(Number) as [number, number];
+      const r = all.slice(s, e);
+      const c = (k: string, v: string[]): string[] => (failCols[k] ? [] : v);
       return {
         stdout: JSON.stringify({
-          uuid: r.map((x) => x.uuid ?? ""), type: r.map(() => "email"), name: r.map((x) => x.name ?? ""), url: r.map((x) => x.url ?? ""),
+          uuid: r.map((x) => x.uuid ?? ""), type: r.map(() => "email"), name: r.map((x) => x.name ?? ""), url: c("url", r.map((x) => x.url ?? "")),
           date: r.map((x) => x.date ?? ""), added: r.map((x) => x.added ?? ""), path: r.map((x) => x.path ?? ""), location: r.map((x) => x.location ?? ""),
+          errors: failCols,
         }), stderr: "",
       };
     },
@@ -72,4 +77,24 @@ test("messageIdFromUrl: mailto in-reply-to is the record's id, references ignore
   assert.equal(messageIdFromUrl("mailto:a@b.de?references=%3Cold1%40x%3E"), "");
   assert.equal(messageIdFromUrl("message:%3Cabc%40x.de%3E"), "abc@x.de");
   assert.equal(messageIdFromUrl("<plain@x.de>"), "plain@x.de");
+});
+
+test("resolveDtLinks: chunked export concatenates columns across chunks", async () => {
+  const s = new MemStore();
+  const n = DT_CHUNK * 2 + 3;
+  const recs = Array.from({ length: n }, (_, i) => ({ uuid: `U${i}`, name: `n${i}`, url: `message:%3Cm${i}@h%3E` }));
+  await s.upsertMail(mk(`m${n - 1}@h`, "x", ""));
+  await s.upsertMail(mk(`m${DT_CHUNK}@h`, "x", ""));
+  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: recs }), { execute: true });
+  assert.equal(rep.urlByDb.DevonThinkMail, n);
+  assert.equal(rep.msgidByDb.DevonThinkMail, n);
+  assert.equal(s.links.get(`m${n - 1}@h`)!.dtUuid, `U${n - 1}`);
+  assert.equal(s.links.get(`m${DT_CHUNK}@h`)!.dtUuid, `U${DT_CHUNK}`);
+});
+
+test("resolveDtLinks: a failing column is reported per database", async () => {
+  const s = new MemStore();
+  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "A", name: "a", url: "message:%3Ca@h%3E" }] }, { url: "Apple event timed out" }), { execute: false });
+  assert.deepEqual(rep.columnErrors, { DevonThinkMail: { url: "Apple event timed out" } });
+  assert.ok(formatResolve(rep).includes("column url failed for DevonThinkMail: Apple event timed out"));
 });
