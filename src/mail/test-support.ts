@@ -1,6 +1,6 @@
 /** Test helpers: in-memory MailStore and a canned-JSON fake JXA executor. */
 import type { JxaExecutor } from "../jxa/executor.js";
-import type { DtLink, DbRepairReport, MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
+import type { ReconRow, ReconScope, DtLink, DbRepairReport, MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
 import type { RawMail } from "./ingest.js";
 
 export class MemStore implements MailStore {
@@ -55,8 +55,22 @@ export class MemStore implements MailStore {
   }
   links = new Map<string, DtLink>();
   async setDtLinks(ls: DtLink[]): Promise<void> {
-    for (const l of ls) { this.links.set(l.id, l); const m = this.mails.get(l.id); if (m) { m.db = l.db; m.dtUuid = l.dtUuid; } }
+    for (const l of ls) { this.links.set(l.id, l); const m = this.mails.get(l.id); if (m) { m.db = l.db; m.dtUuid = l.dtUuid; this.loc.set(l.id, { ...this.loc.get(l.id), dtDatabase: l.dtDatabase, dtLocation: l.dtLocation, dtPath: l.dtPath }); } }
   }
+  /** location fields per id (tests set these; absent = empty) */
+  loc = new Map<string, { dtDatabase?: string; dtLocation?: string; dtPath?: string; added?: string }>();
+  private recon(m: MailRecord): ReconRow {
+    const l = this.loc.get(m.id);
+    return { id: m.id, db: m.db, dtUuid: m.dtUuid, dtDatabase: l?.dtDatabase ?? "", dtLocation: l?.dtLocation ?? "", dtPath: l?.dtPath ?? "" };
+  }
+  async reconcilePage(after: string, limit: number, s: ReconScope): Promise<ReconRow[]> {
+    return [...this.mails.values()]
+      .filter((m) => m.dtUuid && m.id > after)
+      .filter((m) => !s.dbs || (s.alwaysDbs ?? []).includes(m.db) || (s.dbs.includes(m.db) && (!s.since || (this.loc.get(m.id)?.added ?? m.date) >= s.since)))
+      .sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit).map((m) => this.recon(m));
+  }
+  async rowsByIds(ids: string[]): Promise<ReconRow[]> { return ids.map((i) => this.mails.get(i)).filter((m): m is MailRecord => !!m).map((m) => this.recon(m)); }
+  async deleteMails(ids: string[]): Promise<void> { for (const i of ids) { this.mails.delete(i); this.chunks.delete(i); } }
   async importPage(): Promise<void> {}
   async close(): Promise<void> {}
 }
@@ -70,6 +84,8 @@ export interface FakeDt {
   failDb?: string;
   /** error message thrown for failDb (default "boom") */
   failMsg?: string;
+  /** record location by uuid for reconcile-read (default: record of dt.mails in its database, location "/") ; null = gone */
+  records?: Record<string, { database: string; location?: string; path?: string; url?: string; trash?: boolean } | null>;
   /** probe throws (DEVONthink unreachable) */
   unreachable?: boolean;
 }
@@ -113,6 +129,15 @@ export class FakeExecutor implements JxaExecutor {
         uuid: ms.map((r) => r.uuid), added: ms.map((r) => r.added), date: ms.map((r) => r.date ?? ""),
         name: ms.map((r) => r.name ?? ""), path: ms.map((r) => r.path ?? ""),
       };
+    } else if (op === "reconcile-read") {
+      const uuids = JSON.parse(/var uuids = (\[.*\]);/.exec(script)![1]) as string[];
+      const recs: Record<string, unknown> = {};
+      for (const u of uuids) {
+        if (this.dt.records && u in this.dt.records) { const r = this.dt.records[u]; recs[u] = r && { location: "/", path: "", url: "", trash: false, ...r }; continue; }
+        const db = Object.keys(this.dt.mails).find((d) => this.dt.mails[d].some((m) => m.uuid === u));
+        recs[u] = db ? { database: db, location: "/", path: "", url: "", trash: false } : null;
+      }
+      out = { open: this.dt.open, recs };
     } else if (op === "mail-text") {
       const db = lit("dbName");
       const uuids = JSON.parse(/var uuids = (\[.*\]);/.exec(script)![1]) as string[];

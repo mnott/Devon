@@ -118,6 +118,23 @@ export interface DtLink {
   at: string;
 }
 
+/** Index row as seen by reconcile (location data only). */
+export interface ReconRow {
+  id: string;
+  db: string;
+  dtUuid: string;
+  dtDatabase: string;
+  dtLocation: string;
+  dtPath: string;
+}
+
+/** Which rows reconcile looks at: dt_uuid set AND ((db in dbs AND (added or meta date >= since)) OR db in alwaysDbs). No dbs = all rows. */
+export interface ReconScope {
+  dbs?: string[];
+  alwaysDbs?: string[];
+  since?: string;
+}
+
 export interface MailStore {
   readonly backend: "sqlite" | "postgres";
   location(): string;
@@ -155,6 +172,12 @@ export interface MailStore {
   unlinkedPage(afterId: string, limit: number): Promise<MailRecord[]>;
   /** set db, dt_uuid, dt_database, dt_path, dt_location, dt_meta_at on existing rows */
   setDtLinks(links: DtLink[]): Promise<void>;
+  /** rows with dt_uuid set in the scope, keyset-paged by id (mail reconcile) */
+  reconcilePage(afterId: string, limit: number, scope: ReconScope): Promise<ReconRow[]>;
+  /** location rows for the given ids */
+  rowsByIds(ids: string[]): Promise<ReconRow[]>;
+  /** delete mails with their chunks, body and search rows */
+  deleteMails(ids: string[]): Promise<void>;
   close(): Promise<void>;
 }
 
