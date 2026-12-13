@@ -34,7 +34,7 @@ const mailDb = (n: string): boolean => /mail/i.test(n);
 export function normSubject(s: string): string {
   let t = s.trim();
   for (let prev = ""; prev !== t;) { prev = t; t = t.replace(PREFIX, ""); }
-  return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return t.toLowerCase().replace(/&/g, "u").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
 /**
@@ -134,32 +134,51 @@ JSON.stringify({
 });`;
 }
 
-/** One DEVONthink search per Message-ID (`url:~<id>`, raw then %40-encoded) in the given databases. Returns id -> hit. */
+/** Minimum length of the Message-ID local part for a url search (shorter ones match too much). */
+export const MIN_LOCAL_LEN = 8;
+export const localPart = (id: string): string => { const t = stripBrackets(id); const i = t.indexOf("@"); return i >= 0 ? t.slice(0, i) : t; };
+
+/**
+ * One DEVONthink search per Message-ID: `url:~<local part before "@">` (DEVONthink tokenises at "@" / "%40", so the
+ * full id never matches). Returns id -> all email hits with their url; the caller picks the exact one.
+ */
 export function dtSearchScript(ids: string[], dbNames: string[]): string {
   return `/*OP:resolve-dt-search*/ ${JXA_APP}
 var ids = ${jxaLiteral(ids)};
 var names = ${jxaLiteral(dbNames)};
 var dbs = app.databases(), sel = [];
 for (var i = 0; i < dbs.length; i++) { if (names.indexOf(dbs[i].name()) >= 0) sel.push(dbs[i]); }
+function s(f) { try { return String(f() || ""); } catch (e) { return ""; } }
 function find(q) {
+  var hits = [];
   for (var j = 0; j < sel.length; j++) {
     var r = [];
     try { r = app.search(q, { in: sel[j] }) || []; } catch (e) { r = []; }
     for (var k = 0; k < r.length; k++) {
-      var t = ""; try { t = r[k].recordType(); } catch (e) {}
+      var t = s(function () { return r[k].recordType(); });
       if (t && t !== "email") continue;
-      return { uuid: r[k].uuid(), database: sel[j].name(), path: String(r[k].path() || ""), location: String(r[k].location() || "") };
+      var rec = r[k];
+      hits.push({ uuid: s(function () { return rec.uuid(); }), database: sel[j].name(), url: s(function () { return rec.url(); }), path: s(function () { return rec.path(); }), location: s(function () { return rec.location(); }) });
     }
   }
-  return null;
+  return hits;
 }
 var out = {};
 for (var n = 0; n < ids.length; n++) {
-  var h = find("url:~" + ids[n]);
-  if (!h && ids[n].indexOf("@") >= 0) h = find("url:~" + ids[n].replace(/@/g, "%40"));
-  if (h) out[ids[n]] = h;
+  var id = ids[n], at = id.indexOf("@");
+  var h = find("url:~" + (at >= 0 ? id.slice(0, at) : id));
+  if (h.length) out[id] = h;
 }
 JSON.stringify(out);`;
+}
+
+/** Accept only hits whose url carries exactly this Message-ID; several -> prefer a mail database, else none. */
+export function pickExact(id: string, hits: (DtSearchHit & { url?: string })[]): DtSearchHit | undefined {
+  const want = stripBrackets(id).toLowerCase();
+  const ex = hits.filter((h) => h.uuid && messageIdFromUrl(h.url ?? "").toLowerCase() === want);
+  if (ex.length <= 1) return ex[0];
+  const m = ex.filter((h) => mailDb(h.database));
+  return m.length === 1 ? m[0] : undefined;
 }
 
 export interface DtSearchHit { uuid: string; database: string; path: string; location: string }
@@ -263,13 +282,13 @@ export async function resolveDtLinks(
   }
   // per-row DEVONthink url search for what the in-memory matcher missed
   const searchDbs = names.filter((n) => mailDb(n) && !failedDbs.includes(n));
-  const ids = [...new Set(misses.map((m) => stripBrackets(m.id)).filter(Boolean))];
+  const ids = [...new Set(misses.map((m) => stripBrackets(m.id)).filter((i) => localPart(i).length >= MIN_LOCAL_LEN))];
   const found = new Map<string, DtSearchHit>();
   if (searchDbs.length) {
     for (let i = 0; i < ids.length; i += SEARCH_BATCH) {
       try {
-        const res = JSON.parse(executor.run(dtSearchScript(ids.slice(i, i + SEARCH_BATCH), searchDbs), { timeoutMs: 30 * 60_000 }).stdout.trim() || "{}") as Record<string, DtSearchHit>;
-        for (const [k, h] of Object.entries(res)) if (h?.uuid) found.set(k, h);
+        const res = JSON.parse(executor.run(dtSearchScript(ids.slice(i, i + SEARCH_BATCH), searchDbs), { timeoutMs: 30 * 60_000 }).stdout.trim() || "{}") as Record<string, (DtSearchHit & { url?: string })[]>;
+        for (const [k, hs] of Object.entries(res)) { const h = Array.isArray(hs) ? pickExact(k, hs) : undefined; if (h) found.set(k, h); }
       } catch (e) {
         o.log?.(`resolve-dt: url search batch ${i / SEARCH_BATCH} failed: ${String((e as Error).message ?? e).slice(0, 160)}`);
       }

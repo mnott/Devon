@@ -102,17 +102,37 @@ test("resolveDtLinks: unmatched rows are resolved by batched url search", async 
   for (const k of Object.keys(hits)) delete hits[k];
   const s = new MemStore();
   const n = SEARCH_BATCH + 2;
-  for (let i = 0; i < n; i++) await s.upsertMail(mk(`<s${i}@h>`, `zz${i}`, ""));
-  hits["s0@h"] = { uuid: "H0", database: "DevonThinkMail", path: "/p/0.eml", location: "/2026/" };
-  hits[`s${n - 1}@h`] = { uuid: "HL", database: "DevonThinkMail", path: "/p/l.eml", location: "/2026/" };
+  for (let i = 0; i < n; i++) await s.upsertMail(mk(`<sidlong${i}@h>`, `zz${i}`, ""));
+  hits["sidlong0@h"] = [{ uuid: "H0", database: "DevonThinkMail", url: "message:%3Csidlong0@h%3E", path: "/p/0.eml", location: "/2026/" }];
+  hits[`sidlong${n - 1}@h`] = [{ uuid: "HL", database: "DevonThinkMail", url: `message:%3Csidlong${n - 1}@h%3E`, path: "/p/l.eml", location: "/2026/" }];
   const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "X", name: "x" }] }), { execute: true });
   assert.deepEqual(searchCalls.map((c) => c.length), [SEARCH_BATCH, 2]);
   assert.ok(!searchCalls[0]!.some((i) => i.includes("<")));
   assert.deepEqual([rep.resolved, rep.unresolved, rep.searched, rep.searchHits, rep.byHow], [2, n - 2, n, 2, { "url-search": 2 }]);
-  assert.equal(s.links.get("<s0@h>")!.dtUuid, "H0");
-  assert.equal(s.links.get(`<s${n - 1}@h>`)!.dtPath, "/p/l.eml");
-  assert.equal(s.links.has("<s1@h>"), false);
+  assert.equal(s.links.get("<sidlong0@h>")!.dtUuid, "H0");
+  assert.equal(s.links.get(`<sidlong${n - 1}@h>`)!.dtPath, "/p/l.eml");
+  assert.equal(s.links.has("<sidlong1@h>"), false);
   assert.ok(formatResolve(rep).some((l) => l.includes(`${n} rows searched, 2 found`)));
+});
+
+test("resolveDtLinks: url search accepts only the exact Message-ID among reply hits; short local parts skipped; F&W == FuW", async () => {
+  searchCalls.length = 0;
+  for (const k of Object.keys(hits)) delete hits[k];
+  const id = "2353551A-8DD4-4076-BF88-FAF6DECC3B40@mnott.de";
+  const reply = (u: string) => `mailto:mnott@mnott.de?subject=Re:%20x&in-reply-to=%3Cother-reply-id%40mnott.de%3E&references=%3C${id.replace("@", "%40")}%3E` + u;
+  hits[id] = [
+    { uuid: "EDB883E2", database: "DevonThinkMail", url: reply(""), path: "", location: "" },
+    { uuid: "D8135BF5", database: "DevonThinkMail", url: "mailto:mnott@mnott.de?subject=Re:%20Vorschlag%3A%20Mail%20an%20F%26W&in-reply-to=%3C" + id.replace("@", "%40") + "%3E", path: "/p/d.eml", location: "/2026/" },
+    { uuid: "4194B0BF", database: "DevonThinkMail", url: reply("&x=1"), path: "", location: "" },
+  ] as unknown[];
+  const s = new MemStore();
+  await s.upsertMail(mk(`<${id}>`, "Vorschlag: Mail an F&W wegen Übertragung", "2026-11-11T00:00:00Z"));
+  await s.upsertMail(mk("<a@h>", "zzz", ""));
+  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "X", name: "x" }] }), { execute: true });
+  assert.equal(rep.searched, 1);
+  assert.deepEqual(searchCalls.flat(), [id]);
+  assert.equal(s.links.get(`<${id}>`)!.dtUuid, "D8135BF5");
+  assert.equal(normSubject("Mail an F&W"), normSubject("Mail an FuW"));
 });
 
 test("resolveDtLinks: a failing column is reported per database", async () => {
