@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { JxaExecutor } from "../jxa/executor.js";
-import { resolveDtLinks, formatResolve, DT_CHUNK, normSubject, messageIdFromUrl, type DtRec } from "./resolve-dt.js";
+import { resolveDtLinks, formatResolve, SEARCH_BATCH, normSubject, messageIdFromUrl, type DtRec } from "./resolve-dt.js";
 import { MemStore } from "./test-support.js";
 import type { MailRecord } from "./types.js";
 
@@ -9,15 +9,25 @@ const mk = (id: string, subject: string, date: string): MailRecord => ({
   id, db: "3f", dtUuid: "", date, subject, fromAddr: "a@b.c", fromName: "", to: [], cc: [], threadId: "", kind: "person",
 });
 
+const searchCalls: string[][] = [];
+const exportScripts: string[] = [];
+const hits: Record<string, unknown> = {};
+
 function fake(dbs: Record<string, Partial<DtRec>[]>, failCols: Record<string, string> = {}): JxaExecutor {
   return {
     run(script: string) {
       if (script.includes("/*OP:list-dbs*/")) return { stdout: JSON.stringify(Object.keys(dbs)), stderr: "" };
+      if (script.includes("/*OP:resolve-dt-search*/")) {
+        const ids = JSON.parse(/var ids = (\[.*\]);/.exec(script)![1]!) as string[];
+        searchCalls.push(ids);
+        const o: Record<string, unknown> = {};
+        for (const i of ids) if (hits[i]) o[i] = hits[i];
+        return { stdout: JSON.stringify(o), stderr: "" };
+      }
       const db = /var dbName = "([^"]+)"/.exec(script)![1]!;
       const all = dbs[db]!;
-      if (script.includes("/*OP:resolve-dt-count*/")) return { stdout: String(all.length), stderr: "" };
-      const [s, e] = /var s = (\d+), e = (\d+);/.exec(script)!.slice(1).map(Number) as [number, number];
-      const r = all.slice(s, e);
+      exportScripts.push(script);
+      const r = all;
       const c = (k: string, v: string[]): string[] => (failCols[k] ? [] : v);
       return {
         stdout: JSON.stringify({
@@ -79,17 +89,30 @@ test("messageIdFromUrl: mailto in-reply-to is the record's id, references ignore
   assert.equal(messageIdFromUrl("<plain@x.de>"), "plain@x.de");
 });
 
-test("resolveDtLinks: chunked export concatenates columns across chunks", async () => {
+test("export reads whole columns without byRange", async () => {
+  exportScripts.length = 0;
   const s = new MemStore();
-  const n = DT_CHUNK * 2 + 3;
-  const recs = Array.from({ length: n }, (_, i) => ({ uuid: `U${i}`, name: `n${i}`, url: `message:%3Cm${i}@h%3E` }));
-  await s.upsertMail(mk(`m${n - 1}@h`, "x", ""));
-  await s.upsertMail(mk(`m${DT_CHUNK}@h`, "x", ""));
-  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: recs }), { execute: true });
-  assert.equal(rep.urlByDb.DevonThinkMail, n);
-  assert.equal(rep.msgidByDb.DevonThinkMail, n);
-  assert.equal(s.links.get(`m${n - 1}@h`)!.dtUuid, `U${n - 1}`);
-  assert.equal(s.links.get(`m${DT_CHUNK}@h`)!.dtUuid, `U${DT_CHUNK}`);
+  await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "A", name: "a" }] }), { execute: false });
+  assert.equal(exportScripts.length, 1);
+  assert.ok(!exportScripts[0]!.includes("byRange"));
+});
+
+test("resolveDtLinks: unmatched rows are resolved by batched url search", async () => {
+  searchCalls.length = 0;
+  for (const k of Object.keys(hits)) delete hits[k];
+  const s = new MemStore();
+  const n = SEARCH_BATCH + 2;
+  for (let i = 0; i < n; i++) await s.upsertMail(mk(`<s${i}@h>`, `zz${i}`, ""));
+  hits["s0@h"] = { uuid: "H0", database: "DevonThinkMail", path: "/p/0.eml", location: "/2026/" };
+  hits[`s${n - 1}@h`] = { uuid: "HL", database: "DevonThinkMail", path: "/p/l.eml", location: "/2026/" };
+  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "X", name: "x" }] }), { execute: true });
+  assert.deepEqual(searchCalls.map((c) => c.length), [SEARCH_BATCH, 2]);
+  assert.ok(!searchCalls[0]!.some((i) => i.includes("<")));
+  assert.deepEqual([rep.resolved, rep.unresolved, rep.searched, rep.searchHits, rep.byHow], [2, n - 2, n, 2, { "url-search": 2 }]);
+  assert.equal(s.links.get("<s0@h>")!.dtUuid, "H0");
+  assert.equal(s.links.get(`<s${n - 1}@h>`)!.dtPath, "/p/l.eml");
+  assert.equal(s.links.has("<s1@h>"), false);
+  assert.ok(formatResolve(rep).some((l) => l.includes(`${n} rows searched, 2 found`)));
 });
 
 test("resolveDtLinks: a failing column is reported per database", async () => {
