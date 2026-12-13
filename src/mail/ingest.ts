@@ -14,6 +14,7 @@ import { parseHeaders, decodeEncodedWords } from "../tools/custom/parse-eml-head
 import type { Embedder, MailChunkInput, MailKind, MailRecord, MailStore } from "./types.js";
 import { classifyKind } from "./kind.js";
 import { chunkText, cleanBody } from "./chunker.js";
+import { INBOX_DB, RECONCILE_DAYS, reconcileIndex, type ReconcileReport } from "./reconcile.js";
 
 export interface Cursor {
   /** ISO added date of the last ingested record */
@@ -303,6 +304,10 @@ export interface SyncOptions {
   full?: boolean;
   /** absolute epoch ms after which to stop */
   deadline?: number;
+  /** reconcile moved/trashed/duplicate rows after the ingest (default true) */
+  reconcile?: boolean;
+  /** window of the reconcile for rows of the synced databases (default 30 days; Eingang rows are always checked) */
+  reconcileDays?: number;
   log?: (msg: string) => void;
 }
 
@@ -330,6 +335,8 @@ export interface SyncResult {
   partial?: boolean;
   /** databases not started because the run stopped first */
   notStarted?: string[];
+  /** moved / trashed / duplicate rows fixed after the ingest */
+  reconcile?: ReconcileReport;
 }
 
 function newReport(): DbReport {
@@ -508,6 +515,14 @@ export async function syncMail(opts: SyncOptions): Promise<SyncResult> {
     }
   }
 
+  const synced = scopes.map((s) => s.name).filter((n) => !result.notStarted?.includes(n) && !result.databases[n]?.error);
+  if ((opts.reconcile ?? true) && synced.length) {
+    try {
+      result.reconcile = await reconcileIndex(store, executor, { execute: !dryRun, dbs: synced, alwaysDbs: [INBOX_DB], days: opts.reconcileDays ?? RECONCILE_DAYS, deadline: opts.deadline, log });
+    } catch (e) {
+      log(`reconcile failed: ${errMsg(e)}`);
+    }
+  }
   if (opts.backfill && !dryRun) result.backfilled = await backfillVectors(store, embedder, opts.limit, opts.deadline, log);
   if (result.stoppedBy === "deadline") result.partial = true;
   return result;

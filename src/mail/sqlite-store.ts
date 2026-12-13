@@ -11,10 +11,11 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
-import type { DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { ReconRow, ReconScope, DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
+const rowToRecon = (r: Row): ReconRow => ({ id: String(r.id), db: String(r.db), dtUuid: String(r.dt_uuid), dtDatabase: String(r.dt_database), dtLocation: String(r.dt_location), dtPath: String(r.dt_path) });
 const clean = (s: string): string => s.replace(/\u0000/g, "");
 
 export class SqliteMailStore implements MailStore {
@@ -280,6 +281,37 @@ export class SqliteMailStore implements MailStore {
       for (const m of page.mails) {
         this.putMail(m);
         this.putChunks(m.id, byMail.get(m.id) ?? []);
+      }
+    })();
+  }
+
+  async reconcilePage(afterId: string, limit: number, scope: ReconScope): Promise<ReconRow[]> {
+    const p: unknown[] = [afterId];
+    let where = "dt_uuid <> '' AND id > ?";
+    if (scope.dbs) {
+      const ors: string[] = [];
+      if (scope.dbs.length) { ors.push(`(db IN (${scope.dbs.map(() => "?").join(",")})${scope.since ? " AND (added >= ? OR dt_meta_at >= ?)" : ""})`); p.push(...scope.dbs); if (scope.since) p.push(scope.since, scope.since); }
+      if (scope.alwaysDbs?.length) { ors.push(`db IN (${scope.alwaysDbs.map(() => "?").join(",")})`); p.push(...scope.alwaysDbs); }
+      where += ors.length ? ` AND (${ors.join(" OR ")})` : " AND 0";
+    }
+    return (this.db.prepare(`SELECT id, db, dt_uuid, dt_database, dt_location, dt_path FROM mail WHERE ${where} ORDER BY id LIMIT ?`).all(...p, limit) as Row[]).map(rowToRecon);
+  }
+
+  async rowsByIds(ids: string[]): Promise<ReconRow[]> {
+    const out: ReconRow[] = [];
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500);
+      out.push(...(this.db.prepare(`SELECT id, db, dt_uuid, dt_database, dt_location, dt_path FROM mail WHERE id IN (${part.map(() => "?").join(",")})`).all(...part) as Row[]).map(rowToRecon));
+    }
+    return out;
+  }
+
+  async deleteMails(ids: string[]): Promise<void> {
+    this.db.transaction(() => {
+      for (const id of ids) {
+        this.db.prepare("DELETE FROM mail_fts WHERE mail_id = ?").run(id);
+        this.db.prepare("DELETE FROM mail_chunk WHERE mail_id = ?").run(id);
+        this.db.prepare("DELETE FROM mail WHERE id = ?").run(id);
       }
     })();
   }

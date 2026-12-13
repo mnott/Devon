@@ -13,6 +13,7 @@ import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSyn
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { syncMail, type SyncResult } from "./ingest.js";
+import { formatReconcile } from "./reconcile.js";
 import { DEFAULT_BUDGET_MIN } from "../tools/mail/index.js";
 import type { Embedder, MailStore } from "./types.js";
 import type { JxaExecutor } from "../jxa/executor.js";
@@ -160,6 +161,12 @@ export async function runSyncCli(argv: string[], deps: SyncCliDeps = {}): Promis
         appendLog(logPath, `${db}: ${rep.failed.length} mail(s) failed`);
       }
       if (rep.remaining) appendLog(logPath, `${db}: ${rep.remaining} remaining (partial)`);
+    }
+    if (result.reconcile) {
+      const line = `reconcile: ${formatReconcile(result.reconcile)}`;
+      if (!args.quiet) out(line);
+      appendLog(logPath, line);
+      for (const e of result.reconcile.errors) appendLog(logPath, `reconcile error: ${e}`);
     }
     if (result.notStarted?.length) appendLog(logPath, `not started: ${result.notStarted.join(",")}`);
     if (result.partial) appendLog(logPath, "partial: time budget spent");

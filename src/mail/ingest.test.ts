@@ -168,3 +168,57 @@ test("inbox is not starved by a database with a backlog in progress (budget spen
   assert.equal(r.databases.Eingang?.indexed, 1);
   assert.ok(store.mails.has("E1"));
 });
+
+// ---------------------------------------------------------------- reconcile
+import { reconcileIndex } from "./reconcile.js";
+import type { MailRecord } from "./types.js";
+
+const row = (id: string, db: string, dtUuid: string): MailRecord => ({ id, db, dtUuid, date: "2026-12-10T00:00:00.000Z", subject: "s", fromAddr: "a@b.c", fromName: "", to: [], cc: [], threadId: id, kind: "person" });
+const recon = async (store: MemStore, records: NonNullable<ConstructorParameters<typeof FakeExecutor>[0]["records"]>, execute = true, open = ["Eingang", "DevonThinkMail"]) =>
+  reconcileIndex(store, new FakeExecutor({ open, archives: {}, mails: {}, records }), { execute });
+
+test("reconcile: moved record updates db and location", async () => {
+  const store = new MemStore();
+  await store.upsertMail(row("U1", "Eingang", "U1"));
+  const r = await recon(store, { U1: { database: "DevonThinkMail", location: "/2026/Backup/", path: "/p" } });
+  assert.equal(r.moved, 1);
+  assert.equal(store.mails.get("U1")!.db, "DevonThinkMail");
+  assert.equal(store.loc.get("U1")!.dtLocation, "/2026/Backup/");
+  const dry = await recon(store, { U1: { database: "Eingang", location: "/x/" } }, false);
+  assert.equal(dry.moved, 1);
+  assert.equal(store.mails.get("U1")!.db, "DevonThinkMail");
+});
+
+test("reconcile: trashed record deletes row and chunks", async () => {
+  const store = new MemStore();
+  await store.upsertMail(row("U2", "Eingang", "U2"));
+  await store.replaceChunks("U2", [{ mailId: "U2", seq: 0, text: "t", source: "body", vec: null, model: "" }]);
+  const r = await recon(store, { U2: { database: "Eingang", location: "/Trash/", trash: true } });
+  assert.equal(r.trashed, 1);
+  assert.equal(store.mails.has("U2"), false);
+  assert.equal(store.chunks.has("U2"), false);
+});
+
+test("reconcile: missing record deleted, but not when its database is closed", async () => {
+  const store = new MemStore();
+  await store.upsertMail(row("U3", "Eingang", "U3"));
+  await store.upsertMail(row("U4", "Archiv", "U4"));
+  const r = await recon(store, { U3: null, U4: null });
+  assert.equal(r.gone, 1);
+  assert.equal(r.skipped, 1);
+  assert.equal(store.mails.has("U3"), false);
+  assert.equal(store.mails.has("U4"), true);
+});
+
+test("reconcile: duplicate pair (<Message-ID> row vs uuid row) keeps the mail-db uuid row", async () => {
+  const store = new MemStore();
+  await store.upsertMail(row("D1", "Eingang", "D1"));
+  await store.upsertMail(row("E1", "DevonThinkMail", "E1"));
+  await store.upsertMail(row("<m1@x.org>", "Eingang", ""));
+  await store.replaceChunks("<m1@x.org>", [{ mailId: "<m1@x.org>", seq: 0, text: "t", source: "body", vec: null, model: "" }]);
+  const url = "mailto:a@b.c?in-reply-to=%3Cm1%40x.org%3E";
+  const r = await recon(store, { D1: { database: "Eingang", location: "/Eingang/", url }, E1: { database: "DevonThinkMail", location: "/2026/", url } });
+  assert.equal(r.duplicates, 2);
+  assert.deepEqual([...store.mails.keys()], ["E1"]);
+  assert.equal(store.chunks.has("<m1@x.org>"), false);
+});

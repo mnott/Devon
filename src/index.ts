@@ -8,6 +8,7 @@
  *   serve    Start the in-process MCP server (default)
  *   setup    Interactive first-time setup — configures ~/.claude.json
  *   mail-migrate  Migrate the rolodex mail index (dry-run unless --execute)
+ *   mail-reconcile  Fix index rows after DEVONthink moves/trashes/dedupes (dry-run unless --execute)
  *   mail-sync    Incremental mail index sync (executes by default; --dry-run to count only)
  *   version  Print the version
  */
@@ -84,6 +85,14 @@ async function main(): Promise<void> {
       break;
     }
 
+    case "mail-reconcile": {
+      const { runReconcileCli } = await import("./mail/reconcile.js");
+      const { openStore } = await import("./mail/config.js");
+      const { OsascriptExecutor } = await import("./jxa/executor.js");
+      process.exit(await runReconcileCli(process.argv.slice(3), () => openStore(), new OsascriptExecutor({ timeout: 30 * 60_000 })));
+      break;
+    }
+
     case "mail-resolve-dt": {
       const { runResolveDtCli } = await import("./mail/resolve-dt.js");
       const { openStore } = await import("./mail/config.js");
@@ -109,6 +118,7 @@ async function main(): Promise<void> {
           "  setup    Interactive first-time setup — configures ~/.claude.json",
           "  mail-migrate  Copy the rolodex mail index into Devon (dry-run unless --execute)",
           "  mail-sync    Incremental mail index sync (executes by default; --dry-run to count only)",
+          "  mail-reconcile  Fix index rows after DEVONthink moves/trashes/dedupes mails (dry-run unless --execute)",
           "  mail-repair-db  Set db from dt_database where db is a hex shard (dry-run unless --execute)",
           "  mail-resolve-dt  Link index rows without DEVONthink record (empty dt_uuid) to their record (dry-run unless --execute)",
           "  version  Print the version",

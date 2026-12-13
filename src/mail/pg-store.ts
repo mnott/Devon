@@ -8,7 +8,7 @@
  */
 import pg from "pg";
 import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
-import type { DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { ReconRow, ReconScope, DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -16,6 +16,7 @@ export const EMB_DIM = 768;
 /** Same expression as rolodex FTS_INDEX_SQL / FTS_EXPR (db/mailbody.ts): punctuation split so "a@b-c.de" yields a, b, c, de. */
 const FTS_EXPR = "to_tsvector('simple', regexp_replace(coalesce(subject, '') || ' ' || coalesce(from_name, '') || ' ' || coalesce(from_addr, ''), '[^[:alnum:]]+', ' ', 'g'))";
 const FTS_EXPR_M = FTS_EXPR.replace(/(subject|from_name|from_addr)/g, "m.$1");
+const pgRecon = (r: Record<string, unknown>): ReconRow => ({ id: String(r.id), db: String(r.db), dtUuid: String(r.dt_uuid), dtDatabase: String(r.dt_database), dtLocation: String(r.dt_location), dtPath: String(r.dt_path) });
 const strip = (s: string): string => s.replace(/\u0000/g, "");
 const ident = (s: string): string => { if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(s)) throw new Error(`invalid schema name: ${s}`); return s; };
 
@@ -354,6 +355,41 @@ export class PgMailStore implements MailStore {
   async setDtLinks(links: DtLink[]): Promise<void> {
     for (const l of links) {
       await this.q("UPDATE mail SET db = $1, dt_uuid = $2, dt_database = $3, dt_path = $4, dt_location = $5, dt_meta_at = $6 WHERE id = $7", [l.db, l.dtUuid, l.dtDatabase, l.dtPath, l.dtLocation, l.at, l.id]);
+    }
+  }
+
+  async reconcilePage(afterId: string, limit: number, scope: ReconScope): Promise<ReconRow[]> {
+    const p: unknown[] = [afterId];
+    const ph = (v: unknown): string => { p.push(v); return `${p.length}`; };
+    let where = "dt_uuid <> '' AND id > $1";
+    if (scope.dbs) {
+      const ors: string[] = [];
+      if (scope.dbs.length) {
+        const d = ph(scope.dbs);
+        ors.push(`(db = ANY(${d}::text[])${scope.since ? ` AND (added >= ${ph(scope.since)} OR dt_meta_at >= ${ph(scope.since)})` : ""})`);
+      }
+      if (scope.alwaysDbs?.length) ors.push(`db = ANY(${ph(scope.alwaysDbs)}::text[])`);
+      where += ors.length ? ` AND (${ors.join(" OR ")})` : " AND false";
+    }
+    const rows = (await this.q(`SELECT id, db, dt_uuid, dt_database, dt_location, dt_path FROM mail WHERE ${where} ORDER BY id LIMIT ${ph(limit)}`, p)).rows;
+    return rows.map(pgRecon);
+  }
+
+  async rowsByIds(ids: string[]): Promise<ReconRow[]> {
+    const out: ReconRow[] = [];
+    for (let i = 0; i < ids.length; i += 5000) {
+      out.push(...(await this.q("SELECT id, db, dt_uuid, dt_database, dt_location, dt_path FROM mail WHERE id = ANY($1::text[])", [ids.slice(i, i + 5000)])).rows.map(pgRecon));
+    }
+    return out;
+  }
+
+  async deleteMails(ids: string[]): Promise<void> {
+    for (let i = 0; i < ids.length; i += 1000) {
+      const part = ids.slice(i, i + 1000);
+      await this.tx(async (c) => {
+        for (const t of ["mail_chunk", "mail_body", "mail_attachment"]) await c.query(`DELETE FROM ${t} WHERE mail_id = ANY($1::text[])`, [part]);
+        await c.query("DELETE FROM mail WHERE id = ANY($1::text[])", [part]);
+      });
     }
   }
 
