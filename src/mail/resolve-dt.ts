@@ -8,6 +8,7 @@ import type { JxaExecutor } from "../jxa/executor.js";
 import { JXA_APP } from "../jxa/helpers.js";
 import { jxaLiteral } from "../jxa/escape.js";
 import { listOpenDatabases } from "./ingest.js";
+import { isEmailRecord, JXA_IS_EMAIL } from "./email-filter.js";
 import type { DtLink, MailRecord, MailStore } from "./types.js";
 
 /** One DEVONthink email record as exported per database. */
@@ -124,6 +125,7 @@ function iso(a) { return a.map(function (d) { return d && d.toISOString ? d.toIS
 JSON.stringify({
   uuid: recs.uuid(),
   type: col("type", function () { return recs.recordType(); }),
+  kind: col("kind", function () { return recs.kind(); }),
   name: col("name", function () { return recs.name(); }),
   url: col("url", function () { return recs.url(); }),
   date: iso(col("date", function () { return recs.creationDate(); })),
@@ -149,16 +151,19 @@ var names = ${jxaLiteral(dbNames)};
 var dbs = app.databases(), sel = [];
 for (var i = 0; i < dbs.length; i++) { if (names.indexOf(dbs[i].name()) >= 0) sel.push(dbs[i]); }
 function s(f) { try { return String(f() || ""); } catch (e) { return ""; } }
+${JXA_IS_EMAIL}
 function find(q) {
   var hits = [];
   for (var j = 0; j < sel.length; j++) {
     var r = [];
     try { r = app.search(q, { in: sel[j] }) || []; } catch (e) { r = []; }
     for (var k = 0; k < r.length; k++) {
-      var t = s(function () { return r[k].recordType(); });
-      if (t && t !== "email") continue;
       var rec = r[k];
-      hits.push({ uuid: s(function () { return rec.uuid(); }), database: sel[j].name(), url: s(function () { return rec.url(); }), path: s(function () { return rec.path(); }), location: s(function () { return rec.location(); }) });
+      var t = s(function () { return rec.recordType(); });
+      var k2 = s(function () { return rec.kind(); });
+      var u = s(function () { return rec.url(); });
+      if (!isEmail(t, k2, u)) continue;
+      hits.push({ uuid: s(function () { return rec.uuid(); }), database: sel[j].name(), url: u, path: s(function () { return rec.path(); }), location: s(function () { return rec.location(); }) });
     }
   }
   return hits;
@@ -183,12 +188,12 @@ export function pickExact(id: string, hits: (DtSearchHit & { url?: string })[]):
 
 export interface DtSearchHit { uuid: string; database: string; path: string; location: string }
 
-interface DtCols { uuid: string[]; type?: string[]; name?: string[]; url?: string[]; date?: string[]; added?: string[]; path?: string[]; location?: string[]; errors?: Record<string, string> }
+interface DtCols { uuid: string[]; type?: string[]; kind?: string[]; name?: string[]; url?: string[]; date?: string[]; added?: string[]; path?: string[]; location?: string[]; errors?: Record<string, string> }
 
 export function zipDt(db: string, c: DtCols): DtRec[] {
   const out: DtRec[] = [];
   for (let i = 0; i < c.uuid.length; i++) {
-    if (c.type && c.type[i] !== undefined && c.type[i] !== "email") continue;
+    if (!isEmailRecord({ type: c.type?.[i], kind: c.kind?.[i], url: c.url?.[i] })) continue;
     out.push({ db, uuid: c.uuid[i]!, name: c.name?.[i] ?? "", url: c.url?.[i] ?? "", date: c.date?.[i] ?? "", added: c.added?.[i] ?? "", path: c.path?.[i] ?? "", location: c.location?.[i] ?? "" });
   }
   return out;

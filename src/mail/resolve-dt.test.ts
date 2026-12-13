@@ -13,7 +13,9 @@ const searchCalls: string[][] = [];
 const exportScripts: string[] = [];
 const hits: Record<string, unknown> = {};
 
-function fake(dbs: Record<string, Partial<DtRec>[]>, failCols: Record<string, string> = {}): JxaExecutor {
+type FakeRec = Partial<DtRec> & { type?: string; kind?: string };
+
+function fake(dbs: Record<string, FakeRec[]>, failCols: Record<string, string> = {}): JxaExecutor {
   return {
     run(script: string) {
       if (script.includes("/*OP:list-dbs*/")) return { stdout: JSON.stringify(Object.keys(dbs)), stderr: "" };
@@ -31,7 +33,7 @@ function fake(dbs: Record<string, Partial<DtRec>[]>, failCols: Record<string, st
       const c = (k: string, v: string[]): string[] => (failCols[k] ? [] : v);
       return {
         stdout: JSON.stringify({
-          uuid: r.map((x) => x.uuid ?? ""), type: r.map(() => "email"), name: r.map((x) => x.name ?? ""), url: c("url", r.map((x) => x.url ?? "")),
+          uuid: r.map((x) => x.uuid ?? ""), type: r.map((x) => x.type ?? "email"), kind: r.map((x) => x.kind ?? ""), name: r.map((x) => x.name ?? ""), url: c("url", r.map((x) => x.url ?? "")),
           date: r.map((x) => x.date ?? ""), added: r.map((x) => x.added ?? ""), path: r.map((x) => x.path ?? ""), location: r.map((x) => x.location ?? ""),
           errors: failCols,
         }), stderr: "",
@@ -140,4 +142,45 @@ test("resolveDtLinks: a failing column is reported per database", async () => {
   const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "A", name: "a", url: "message:%3Ca@h%3E" }] }, { url: "Apple event timed out" }), { execute: false });
   assert.deepEqual(rep.columnErrors, { DevonThinkMail: { url: "Apple event timed out" } });
   assert.ok(formatResolve(rep).includes("column url failed for DevonThinkMail: Apple event timed out"));
+});
+
+test("zipDt keeps unknown-type records that pass the email predicate", async () => {
+  const { zipDt } = await import("./resolve-dt.js");
+  const recs = zipDt("DevonThinkMail", {
+    uuid: ["A", "B", "C", "D", "E"],
+    type: ["unknown", "unknown", "unknown", "document", "unknown"],
+    kind: ["Email Message", "", "", "Email Message", ""],
+    url: ["", "mailto:a@b.c", "message:%3Cx@y%3E", "", ""],
+    name: ["a", "b", "c", "d", "e"],
+  });
+  assert.deepEqual(recs.map((r) => r.uuid), ["A", "B", "C", "D"]);
+});
+
+test("zipDt keeps missing-type records (column failed)", async () => {
+  const { zipDt } = await import("./resolve-dt.js");
+  const recs = zipDt("DevonThinkMail", { uuid: ["A"], name: ["a"] });
+  assert.equal(recs.length, 1);
+});
+
+test("dtSearchScript embeds the shared email predicate and kind column", async () => {
+  const { dtSearchScript, dtExportScript } = await import("./resolve-dt.js");
+  const s = dtSearchScript(["a@b.c"], ["DevonThinkMail"]);
+  assert.ok(s.includes("function isEmail(t, k, u)"));
+  assert.ok(s.includes("rec.kind()"));
+  assert.ok(!s.includes('t !== "email"'));
+  const e = dtExportScript("DevonThinkMail");
+  assert.ok(e.includes('col("kind"'));
+});
+
+test("resolveDtLinks: unknown-type email records are indexed and matched", async () => {
+  const s = new MemStore();
+  await s.upsertMail(mk("<D8135BF5-4499-41E3-A972-F81D85E85DF0@mnott.de>", "Vorschlag: Mail an F&W", "2026-11-11T00:00:00Z"));
+  const ex = fake({
+    DevonThinkMail: [
+      { uuid: "D8135BF5-4499-41E3-A972-F81D85E85DF0", type: "unknown", kind: "Email Message", name: "Vorschlag: Mail an F&W", date: "2026-11-11T00:00:00Z", added: "2026-11-11T00:00:00Z", url: "mailto:mnott@mnott.de?subject=Re:%20Vorschlag&in-reply-to=%3CD8135BF5-4499-41E3-A972-F81D85E85DF0%40mnott.de%3E" },
+    ],
+  });
+  const rep = await resolveDtLinks(s, ex, { execute: true });
+  assert.equal(rep.resolved, 1);
+  assert.equal(s.links.get("<D8135BF5-4499-41E3-A972-F81D85E85DF0@mnott.de>")!.dtUuid, "D8135BF5-4499-41E3-A972-F81D85E85DF0");
 });
