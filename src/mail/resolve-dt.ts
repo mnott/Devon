@@ -151,12 +151,7 @@ var names = ${jxaLiteral(dbNames)};
 var dbs = app.databases(), sel = [];
 for (var i = 0; i < dbs.length; i++) { if (names.indexOf(dbs[i].name()) >= 0) sel.push(dbs[i]); }
 function s(f) { try { return String(f() || ""); } catch (e) { return ""; } }
-`function isEmail(t, k, u) {
-  if (t && String(t).toLowerCase() === "email") return true;
-  if (k && /email/i.test(String(k))) return true;
-  if (u && /^(mailto:|message:)/i.test(String(u).trim())) return true;
-  return false;
-}`
+${JXA_IS_EMAIL}
 function find(q) {
   var hits = [];
   for (var j = 0; j < sel.length; j++) {
