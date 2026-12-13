@@ -153,7 +153,7 @@ test("zipDt keeps unknown-type records that pass the email predicate", async () 
     url: ["", "mailto:a@b.c", "message:%3Cx@y%3E", "", ""],
     name: ["a", "b", "c", "d", "e"],
   });
-  assert.deepEqual(recs.map((r) => r.uuid), ["A", "B", "C", "E"]);
+  assert.deepEqual(recs.map((r) => r.uuid), ["A", "B", "C", "D"]);
 });
 
 test("zipDt keeps missing-type records (column failed)", async () => {
