@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { JxaExecutor } from "../jxa/executor.js";
-import { resolveDtLinks, normSubject, type DtRec } from "./resolve-dt.js";
+import { resolveDtLinks, normSubject, messageIdFromUrl, type DtRec } from "./resolve-dt.js";
 import { MemStore } from "./test-support.js";
 import type { MailRecord } from "./types.js";
 
@@ -64,4 +64,12 @@ test("resolveDtLinks: Message-ID from record URL beats names", async () => {
   const ex = fake({ DevonThinkMail: [{ uuid: "RANDOM", name: "other", url: "message:%3Cabc@host%3E" }] });
   const rep = await resolveDtLinks(s, ex, { execute: true });
   assert.deepEqual(rep.byHow, { url: 1 });
+});
+
+test("messageIdFromUrl: mailto in-reply-to is the record's id, references ignored", () => {
+  assert.equal(messageIdFromUrl("mailto:rightmover@rightmove.co.uk?subject=Re:%20Hi&in-reply-to=%3C4F.F2.54525.5E5B1EA6%40i-08f9d1b5c9910d8f8.mta3vrest.sd.prd.sparkpost%3E"), "4F.F2.54525.5E5B1EA6@i-08f9d1b5c9910d8f8.mta3vrest.sd.prd.sparkpost");
+  assert.equal(messageIdFromUrl("mailto:a@b.de?subject=Re:%20x&in-reply-to=%3C176D25D1-AAAA%40mnott.de%3E&references=%3Cold1%40x%3E%0A%09%3Cold2%40x%3E"), "176D25D1-AAAA@mnott.de");
+  assert.equal(messageIdFromUrl("mailto:a@b.de?references=%3Cold1%40x%3E"), "");
+  assert.equal(messageIdFromUrl("message:%3Cabc%40x.de%3E"), "abc@x.de");
+  assert.equal(messageIdFromUrl("<plain@x.de>"), "plain@x.de");
 });
