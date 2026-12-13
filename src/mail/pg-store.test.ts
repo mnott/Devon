@@ -66,3 +66,29 @@ test("postgres store: status ignores empty/future dates; repairDbNames", async (
     await s.close();
   }
 });
+
+test("postgres store: reconcilePage generates $N placeholders matching param count", async () => {
+  const s = new PgMailStore({ backend: "postgres", postgresUrl: "postgres://localhost/devon_test", postgresSchema: "devon_test", embedder: { url: "", model: "m", dim: 768 } });
+  const captured: { sql: string; params: unknown[] }[] = [];
+  (s as unknown as { pool: { query(sql: string, p: unknown[]): Promise<{ rows: unknown[] }>; end(): Promise<void> } }).pool = {
+    query: async (sql: string, p: unknown[]) => { captured.push({ sql, params: p }); return { rows: [] }; },
+    end: async () => {},
+  };
+  try {
+    await s.reconcilePage("a", 10, { dbs: ["Mail"], since: "2026-01-01", alwaysDbs: ["Archive"] });
+    const { sql, params } = captured[0];
+    assert.match(sql, /\$2/);
+    assert.match(sql, /\$3/);
+    assert.match(sql, /\$4/);
+    assert.equal(params.length, 6);
+    assert.equal(params[0], "a");
+    assert.deepEqual(params[1], ["Mail"]);
+    assert.equal(params[2], "2026-01-01");
+    assert.equal(params[3], "2026-01-01");
+    assert.deepEqual(params[4], ["Archive"]);
+    assert.equal(params[5], 10);
+    assert.match(sql, /LIMIT \$6/);
+  } finally {
+    await s.close();
+  }
+});

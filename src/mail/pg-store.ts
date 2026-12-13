@@ -360,7 +360,7 @@ export class PgMailStore implements MailStore {
 
   async reconcilePage(afterId: string, limit: number, scope: ReconScope): Promise<ReconRow[]> {
     const p: unknown[] = [afterId];
-    const ph = (v: unknown): string => { p.push(v); return `${p.length}`; };
+    const ph = (v: unknown): string => { p.push(v); return `$${p.length}`; };
     let where = "dt_uuid <> '' AND id > $1";
     if (scope.dbs) {
       const ors: string[] = [];
