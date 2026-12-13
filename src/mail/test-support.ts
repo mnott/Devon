@@ -1,6 +1,6 @@
 /** Test helpers: in-memory MailStore and a canned-JSON fake JXA executor. */
 import type { JxaExecutor } from "../jxa/executor.js";
-import type { DbRepairReport, MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
+import type { DtLink, DbRepairReport, MailChunkInput, MailFilter, MailRecord, MailStore, MailStatus } from "./types.js";
 import type { RawMail } from "./ingest.js";
 
 export class MemStore implements MailStore {
@@ -50,6 +50,13 @@ export class MemStore implements MailStore {
   }
   async repairDbNames(execute: boolean): Promise<DbRepairReport> { return { executed: execute, badRows: 0, fixable: 0, unresolved: 0, byDb: {} }; }
   async setKinds(u: { id: string; kind: MailRecord["kind"] }[]): Promise<void> { for (const x of u) { const m = this.mails.get(x.id); if (m) m.kind = x.kind; } }
+  async unlinkedPage(after: string, limit: number): Promise<MailRecord[]> {
+    return [...this.mails.values()].filter((m) => !m.dtUuid && m.id > after).sort((a, b) => (a.id < b.id ? -1 : 1)).slice(0, limit);
+  }
+  links = new Map<string, DtLink>();
+  async setDtLinks(ls: DtLink[]): Promise<void> {
+    for (const l of ls) { this.links.set(l.id, l); const m = this.mails.get(l.id); if (m) { m.db = l.db; m.dtUuid = l.dtUuid; } }
+  }
   async importPage(): Promise<void> {}
   async close(): Promise<void> {}
 }

@@ -107,6 +107,17 @@ export interface DbRepairReport {
   byDb: Record<string, number>;
 }
 
+/** DEVONthink link found for an index row (mail-resolve-dt). */
+export interface DtLink {
+  id: string;
+  db: string;
+  dtUuid: string;
+  dtDatabase: string;
+  dtPath: string;
+  dtLocation: string;
+  at: string;
+}
+
 export interface MailStore {
   readonly backend: "sqlite" | "postgres";
   location(): string;
@@ -140,6 +151,10 @@ export interface MailStore {
   setKinds(updates: { id: string; kind: MailKind }[]): Promise<void>;
   /** set db from dt_database for rows whose db is a hex shard; dry-run unless execute */
   repairDbNames(execute: boolean): Promise<DbRepairReport>;
+  /** rows with empty dt_uuid, keyset-paged by id */
+  unlinkedPage(afterId: string, limit: number): Promise<MailRecord[]>;
+  /** set db, dt_uuid, dt_database, dt_path, dt_location, dt_meta_at on existing rows */
+  setDtLinks(links: DtLink[]): Promise<void>;
   close(): Promise<void>;
 }
 

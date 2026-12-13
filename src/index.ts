@@ -77,6 +77,14 @@ async function main(): Promise<void> {
       break;
     }
 
+    case "mail-resolve-dt": {
+      const { runResolveDtCli } = await import("./mail/resolve-dt.js");
+      const { openStore } = await import("./mail/config.js");
+      const { OsascriptExecutor } = await import("./jxa/executor.js");
+      process.exit(await runResolveDtCli(process.argv.slice(3), () => openStore(), new OsascriptExecutor({ timeout: 30 * 60_000 })));
+      break;
+    }
+
     case "version":
     case "--version":
     case "-v": {
@@ -94,6 +102,7 @@ async function main(): Promise<void> {
           "  setup    Interactive first-time setup — configures ~/.claude.json",
           "  mail-migrate  Copy the rolodex mail index into Devon (dry-run unless --execute)",
           "  mail-repair-db  Set db from dt_database where db is a hex shard (dry-run unless --execute)",
+          "  mail-resolve-dt  Link index rows without DEVONthink record (empty dt_uuid) to their record (dry-run unless --execute)",
           "  version  Print the version",
           "",
         ].join("\n")
