@@ -37,11 +37,26 @@ export function normSubject(s: string): string {
   return t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 }
 
-/** Message-ID in a record URL (message:%3C…%3E or plain <…>). */
+/**
+ * Message-ID in a record URL. mailto: reply links carry the mail's own id in the `in-reply-to` query
+ * parameter (`references` is ignored); message:%3C…%3E and plain <…> forms are kept.
+ */
 export function messageIdFromUrl(url: string): string {
   if (!url) return "";
-  let u = url;
-  try { u = decodeURIComponent(url); } catch { /* keep raw */ }
+  const dec = (v: string): string => { try { return decodeURIComponent(v); } catch { return v; } };
+  if (/^mailto:/i.test(url.trim())) {
+    const q = url.indexOf("?");
+    if (q < 0) return "";
+    for (const part of url.slice(q + 1).split("&")) {
+      const eq = part.indexOf("=");
+      if (eq > 0 && part.slice(0, eq).toLowerCase() === "in-reply-to") {
+        const m = /<([^<>\s]+)>/.exec(dec(part.slice(eq + 1)));
+        return m ? m[1]! : stripBrackets(dec(part.slice(eq + 1)).split(/\s+/)[0] ?? "");
+      }
+    }
+    return "";
+  }
+  const u = dec(url);
   const m = /<([^<>\s]+)>/.exec(u) ?? /^message:\/\/(.+)$/i.exec(u);
   return m ? stripBrackets(m[1]!) : "";
 }
@@ -128,6 +143,9 @@ export interface ResolveReport {
   unresolved: number;
   byHow: Record<string, number>;
   byDb: Record<string, number>;
+  /** records per database with a non-empty url / with a Message-ID in the url */
+  urlByDb: Record<string, number>;
+  msgidByDb: Record<string, number>;
   failedDbs: string[];
 }
 
@@ -137,6 +155,8 @@ export function formatResolve(r: ResolveReport): string[] {
     `rows without dt link: ${r.candidates}`,
     `${r.executed ? "linked" : "would link"}: ${r.resolved} (by ${kv(r.byHow)}; db ${kv(r.byDb)})`,
     `unresolved (left as is): ${r.unresolved}`,
+    `records with url: ${Object.values(r.urlByDb).reduce((a, b) => a + b, 0)} (${kv(r.urlByDb)})`,
+    `records with url msgid: ${Object.values(r.msgidByDb).reduce((a, b) => a + b, 0)} (${kv(r.msgidByDb)})`,
     ...(r.failedDbs.length ? [`databases that failed to export: ${r.failedDbs.join(", ")}`] : []),
     ...(r.executed ? [] : ["DRY-RUN: nothing written; re-run with --execute."]),
   ];
@@ -152,17 +172,24 @@ export async function resolveDtLinks(
   names.sort((a, b) => Number(mailDb(b)) - Number(mailDb(a)));
   const idx = new DtMatcher();
   const failedDbs: string[] = [];
+  const urlByDb: Record<string, number> = {};
+  const msgidByDb: Record<string, number> = {};
   for (const n of names) {
     try {
       const cols = JSON.parse(executor.run(dtExportScript(n), { timeoutMs: 30 * 60_000 }).stdout.trim() || "null") as DtCols | null;
-      if (cols) idx.add(zipDt(n, cols));
+      if (cols) {
+        const recs = zipDt(n, cols);
+        urlByDb[n] = recs.filter((r) => r.url).length;
+        msgidByDb[n] = recs.filter((r) => messageIdFromUrl(r.url)).length;
+        idx.add(recs);
+      }
       o.log?.(`resolve-dt: ${n}: ${idx.size} records indexed so far`);
     } catch (e) {
       failedDbs.push(n);
       o.log?.(`resolve-dt: ${n}: export failed, skipped: ${String((e as Error).message ?? e).slice(0, 160)}`);
     }
   }
-  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, failedDbs };
+  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs };
   let after = "";
   for (;;) {
     const page = await store.unlinkedPage(after, 1000);
