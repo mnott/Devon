@@ -8,7 +8,7 @@
  */
 import pg from "pg";
 import { KEYWORD_CAP, MAIL_COLS, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, DbRepairReport, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailIndexConfig, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -345,6 +345,16 @@ export class PgMailStore implements MailStore {
     const fixable = Object.values(byDb).reduce((a, b) => a + b, 0);
     if (execute && fixable) await this.q(`UPDATE mail SET db = dt_database WHERE ${fix}`);
     return { executed: execute, badRows: bad, fixable, unresolved: bad - fixable, byDb };
+  }
+
+  async unlinkedPage(afterId: string, limit: number): Promise<MailRecord[]> {
+    return (await this.q("SELECT * FROM mail WHERE dt_uuid = '' AND id > $1 ORDER BY id LIMIT $2", [afterId, limit])).rows.map(rowToMail);
+  }
+
+  async setDtLinks(links: DtLink[]): Promise<void> {
+    for (const l of links) {
+      await this.q("UPDATE mail SET db = $1, dt_uuid = $2, dt_database = $3, dt_path = $4, dt_location = $5, dt_meta_at = $6 WHERE id = $7", [l.db, l.dtUuid, l.dtDatabase, l.dtPath, l.dtLocation, l.at, l.id]);
+    }
   }
 
   async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {

@@ -7,3 +7,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/mail/mail.test.ts | a | Devon mail index core: sqlite store, search, chunker, kind, config (explicitly requested by task, node:test) |
 | src/mail/pg-store.test.ts | a | Postgres backend test, skipped unless DEVON_TEST_PG_URL set (explicitly requested) |
 | src/mail/storage-setup.test.ts | b | installer storage step: an existing container is started, never recreated or removed; credentials stay masked in the transcript; SQLite and Postgres paths both covered |
+| src/mail/resolve-dt.test.ts | a | mail-resolve-dt matcher cases: bracketed uuid, colon/dash, AW/Re prefixes, added +4d |

@@ -13,6 +13,7 @@ import { loadMailConfig, openStore } from "../../mail/config.js";
 import { OllamaEmbedder } from "../../mail/embedder.js";
 import { searchMail, mailStatus } from "../../mail/search.js";
 import { syncMail } from "../../mail/ingest.js";
+import { resolveDtLinks } from "../../mail/resolve-dt.js";
 import { reclassifyKinds } from "../../mail/reclassify.js";
 
 /** osascript timeout for mail_sync scripts: 30 min covers a bulk read of a ~150k record database. */
@@ -161,7 +162,22 @@ export function createMailTools(deps: MailToolDeps = {}): McpTool[] {
     run: (args) => guard(async () => (await getStore()).repairDbNames(args.dryRun === false)),
   });
 
-  return [search, status, sync, byAddress, reclassify, repairDb];
+  const resolveDt = defineTool({
+    name: "mail_resolve_dt",
+    description:
+      "Link mail rows without a DEVONthink record (empty dt_uuid) to their record in the open databases: by uuid (also bracketed), Message-ID in the record URL, " +
+      "then normalised subject within +-7 days. On a hit sets db, dt_uuid, dt_database, dt_path, dt_location. dryRun defaults to true (counts only). " + CAVEAT,
+    schema: z.object({
+      dryRun: z.boolean().optional().describe("Default true: count only, no writes"),
+      databases: z.array(z.string()).optional().describe("Open database names to search (default: all open)"),
+    }),
+    run: (args) =>
+      guard(async () =>
+        resolveDtLinks(await getStore(), deps.executor ?? new OsascriptExecutor({ timeout: DEFAULT_SYNC_TIMEOUT_MS }), { execute: args.dryRun === false, databases: args.databases }),
+      ),
+  });
+
+  return [search, status, sync, byAddress, reclassify, repairDb, resolveDt];
 }
 
 export const mailTools: McpTool[] = createMailTools();

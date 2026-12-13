@@ -339,3 +339,14 @@ test("status ignores empty/future dates; repairDbNames fixes hex-shard db from d
   assert.equal((await s.repairDbNames(true)).fixable, 0); // idempotent
   await s.close(); rmSync(dir, { recursive: true });
 });
+
+test("unlinkedPage + setDtLinks relabel db and fill dt_* (sqlite)", async () => {
+  const { s, dir } = await fixture();
+  await put(s, mk("u1", { db: "3f", dtUuid: "" }), ["x"], false);
+  const page = await s.unlinkedPage("", 10);
+  assert.deepEqual(page.map((m) => m.id), ["u1"]);
+  await s.setDtLinks([{ id: "u1", db: "DevonThinkMail", dtUuid: "U-1", dtDatabase: "DevonThinkMail", dtPath: "/p.eml", dtLocation: "/2026/", at: "2026-12-13T00:00:00Z" }]);
+  assert.deepEqual((await s.unlinkedPage("", 10)).length, 0);
+  assert.equal((await s.status(emb.model)).byDb.DevonThinkMail, 1);
+  await s.close(); rmSync(dir, { recursive: true });
+});

@@ -11,7 +11,7 @@ import Database from "better-sqlite3";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { KEYWORD_CAP, MAIL_COLS, blobToVec, cosine, finishStatus, keywordWords, maxPlausibleDate, mailConds, mailValues, queryTerms, rankCands, rowToHit, rowToMail, rrf, vecToBlob, type Cand } from "./common.js";
-import type { MailChunkInput, MailFilter, DbRepairReport, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
+import type { DtLink, MailChunkInput, MailFilter, DbRepairReport, MailHit, MailKind, MailRecord, MailStatus, MailStore, SearchOpts } from "./types.js";
 
 type Row = Record<string, unknown>;
 const CAND = 200;
@@ -257,6 +257,15 @@ export class SqliteMailStore implements MailStore {
     const fixable = Object.values(byDb).reduce((a, b) => a + b, 0);
     if (execute && fixable) this.db.prepare(`UPDATE mail SET db = dt_database WHERE ${fix}`).run();
     return { executed: execute, badRows: bad, fixable, unresolved: bad - fixable, byDb };
+  }
+
+  async unlinkedPage(afterId: string, limit: number): Promise<MailRecord[]> {
+    return (this.db.prepare("SELECT * FROM mail WHERE dt_uuid = '' AND id > ? ORDER BY id LIMIT ?").all(afterId, limit) as Row[]).map(rowToMail);
+  }
+
+  async setDtLinks(links: DtLink[]): Promise<void> {
+    const st = this.db.prepare("UPDATE mail SET db = ?, dt_uuid = ?, dt_database = ?, dt_path = ?, dt_location = ?, dt_meta_at = ? WHERE id = ?");
+    this.db.transaction(() => { for (const l of links) st.run(l.db, l.dtUuid, l.dtDatabase, l.dtPath, l.dtLocation, l.at, l.id); })();
   }
 
   async setKinds(updates: { id: string; kind: MailKind }[]): Promise<void> {
