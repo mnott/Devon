@@ -88,14 +88,14 @@ export const lookupRecordTool = defineTool({
       } else if (lookupType === "path") {
         // Look up by filesystem path
         if (db) {
-          var rec = app.getRecordAt(value, {in: db});
+          var rec = app.getRecordAt(value, {in: db.root()});
           if (rec && rec.uuid()) results = [rec];
         } else {
           // Try each open database
           var dbs = app.databases();
           for (var i = 0; i < dbs.length; i++) {
             try {
-              var r = app.getRecordAt(value, {in: dbs[i]});
+              var r = app.getRecordAt(value, {in: dbs[i].root()});
               if (r && r.uuid()) { results.push(r); break; }
             } catch(e) {}
           }

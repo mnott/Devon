@@ -147,7 +147,7 @@ for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === dbName) { db = dbs[
 if (!db) throw new Error("Database not open: " + dbName);
 JSON.stringify(uuids.map(function (u) {
   var t = "";
-  try { var r = app.getRecordWithUuid(u, { in: db }); t = r.plainText() || ""; } catch (e) {}
+  try { var r = app.getRecordWithUuid(u, { in: db.root() }); t = r.plainText() || ""; } catch (e) {}
   return { uuid: u, text: t.slice(0, ${BODY_CAP}) };
 }));`;
 }

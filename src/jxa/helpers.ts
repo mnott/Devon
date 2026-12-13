@@ -39,7 +39,7 @@ if (!record || !record.uuid()) throw new Error("Record not found for ID: " + rec
  * Expects `recordPath` (string) and `db` (database ref) variables. Sets `record` variable.
  */
 export const JXA_FIND_BY_PATH = `
-var record = app.getRecordAt(recordPath, {in: db});
+var record = app.getRecordAt(recordPath, {in: db.root()});
 if (!record || !record.uuid()) throw new Error("Record not found at path: " + recordPath);
 `;
 
@@ -79,7 +79,7 @@ if (uuid) {
   if (!record || !record.uuid()) throw new Error("Record not found for ID: " + recordId);
 } else if (recordPath) {
   if (!db) throw new Error("databaseName is required when using recordPath");
-  record = app.getRecordAt(recordPath, {in: db});
+  record = app.getRecordAt(recordPath, {in: db.root()});
   if (!record || !record.uuid()) throw new Error("Record not found at path: " + recordPath);
 } else if (recordName) {
   throw new Error("recordName lookup requires using the search tool instead");

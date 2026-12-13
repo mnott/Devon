@@ -12,6 +12,7 @@ const mk = (id: string, subject: string, date: string): MailRecord => ({
 const searchCalls: string[][] = [];
 const exportScripts: string[] = [];
 const hits: Record<string, unknown> = {};
+let searchErrors: string[] = [];
 
 type FakeRec = Partial<DtRec> & { type?: string; kind?: string };
 
@@ -24,7 +25,7 @@ function fake(dbs: Record<string, FakeRec[]>, failCols: Record<string, string> =
         searchCalls.push(ids);
         const o: Record<string, unknown> = {};
         for (const i of ids) if (hits[i]) o[i] = hits[i];
-        return { stdout: JSON.stringify(o), stderr: "" };
+        return { stdout: JSON.stringify({ hits: o, errors: searchErrors }), stderr: "" };
       }
       const db = /var dbName = "([^"]+)"/.exec(script)![1]!;
       const all = dbs[db]!;
@@ -168,8 +169,21 @@ test("dtSearchScript embeds the shared email predicate and kind column", async (
   assert.ok(s.includes("function isEmail(t, k, u)"));
   assert.ok(s.includes("rec.kind()"));
   assert.ok(!s.includes('t !== "email"'));
+  assert.ok(s.includes("sel[j].root()"));
   const e = dtExportScript("DevonThinkMail");
   assert.ok(e.includes('col("kind"'));
+});
+
+test("resolveDtLinks: url search errors are reported, not swallowed", async () => {
+  searchCalls.length = 0;
+  for (const k of Object.keys(hits)) delete hits[k];
+  searchErrors = ["Invalid argument in"];
+  const s = new MemStore();
+  await s.upsertMail(mk("<sidlong0@h>", "zz", ""));
+  const rep = await resolveDtLinks(s, fake({ DevonThinkMail: [{ uuid: "X", name: "x" }] }), { execute: false });
+  assert.deepEqual(rep.searchErrors, ["Invalid argument in"]);
+  assert.ok(formatResolve(rep).some((l) => l.includes("url search errors: 1 (first: Invalid argument in)")));
+  searchErrors = [];
 });
 
 test("resolveDtLinks: unknown-type email records are indexed and matched", async () => {
