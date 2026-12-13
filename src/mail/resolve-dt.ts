@@ -102,8 +102,7 @@ export class DtMatcher {
   }
 }
 
-export const DT_CHUNK = 5000;
-const DT_COLS = ["type", "name", "url", "date", "added", "path", "location"] as const;
+export const SEARCH_BATCH = 100;
 
 const dbHead = (db: string): string => `${JXA_APP}
 var dbName = ${jxaLiteral(db)};
@@ -113,35 +112,57 @@ for (var i = 0; i < dbs.length; i++) { if (dbs[i].name() === dbName) { db = dbs[
 if (!db) throw new Error("Database not open: " + dbName);
 var recs = db.contents;`;
 
-/** Record count of one open database. */
-export function dtCountScript(db: string): string {
-  return `/*OP:resolve-dt-count*/ ${dbHead(db)}
-JSON.stringify(recs.length);`;
-}
-
 /**
- * Bulk read of records [start, end) of one open database (one Apple event per property and chunk). A column that
- * fails is reported in `errors` instead of being silently emptied.
+ * Bulk read of the records of one open database (one Apple event per property; whole columns, DEVONthink does not
+ * support byRange on record lists). A column that fails is reported in `errors` instead of being silently emptied.
  */
-export function dtExportScript(db: string, start = 0, end = DT_CHUNK): string {
+export function dtExportScript(db: string): string {
   return `/*OP:resolve-dt*/ ${dbHead(db)}
-var s = ${Math.trunc(start)}, e = ${Math.trunc(end)};
-var sl = recs.byRange(recs.at(s), recs.at(e - 1));
 var errors = {};
 function col(n, f) { try { var v = f(); return Array.isArray(v) ? v : []; } catch (x) { errors[n] = String(x && x.message || x); return []; } }
 function iso(a) { return a.map(function (d) { return d && d.toISOString ? d.toISOString() : ""; }); }
 JSON.stringify({
-  uuid: sl.uuid(),
-  type: col("type", function () { return sl.recordType(); }),
-  name: col("name", function () { return sl.name(); }),
-  url: col("url", function () { return sl.url(); }),
-  date: iso(col("date", function () { return sl.creationDate(); })),
-  added: iso(col("added", function () { return sl.additionDate(); })),
-  path: col("path", function () { return sl.path(); }),
-  location: col("location", function () { return sl.location(); }),
+  uuid: recs.uuid(),
+  type: col("type", function () { return recs.recordType(); }),
+  name: col("name", function () { return recs.name(); }),
+  url: col("url", function () { return recs.url(); }),
+  date: iso(col("date", function () { return recs.creationDate(); })),
+  added: iso(col("added", function () { return recs.additionDate(); })),
+  path: col("path", function () { return recs.path(); }),
+  location: col("location", function () { return recs.location(); }),
   errors: errors
 });`;
 }
+
+/** One DEVONthink search per Message-ID (`url:~<id>`, raw then %40-encoded) in the given databases. Returns id -> hit. */
+export function dtSearchScript(ids: string[], dbNames: string[]): string {
+  return `/*OP:resolve-dt-search*/ ${JXA_APP}
+var ids = ${jxaLiteral(ids)};
+var names = ${jxaLiteral(dbNames)};
+var dbs = app.databases(), sel = [];
+for (var i = 0; i < dbs.length; i++) { if (names.indexOf(dbs[i].name()) >= 0) sel.push(dbs[i]); }
+function find(q) {
+  for (var j = 0; j < sel.length; j++) {
+    var r = [];
+    try { r = app.search(q, { in: sel[j] }) || []; } catch (e) { r = []; }
+    for (var k = 0; k < r.length; k++) {
+      var t = ""; try { t = r[k].recordType(); } catch (e) {}
+      if (t && t !== "email") continue;
+      return { uuid: r[k].uuid(), database: sel[j].name(), path: String(r[k].path() || ""), location: String(r[k].location() || "") };
+    }
+  }
+  return null;
+}
+var out = {};
+for (var n = 0; n < ids.length; n++) {
+  var h = find("url:~" + ids[n]);
+  if (!h && ids[n].indexOf("@") >= 0) h = find("url:~" + ids[n].replace(/@/g, "%40"));
+  if (h) out[ids[n]] = h;
+}
+JSON.stringify(out);`;
+}
+
+export interface DtSearchHit { uuid: string; database: string; path: string; location: string }
 
 interface DtCols { uuid: string[]; type?: string[]; name?: string[]; url?: string[]; date?: string[]; added?: string[]; path?: string[]; location?: string[]; errors?: Record<string, string> }
 
@@ -165,6 +186,9 @@ export interface ResolveReport {
   urlByDb: Record<string, number>;
   msgidByDb: Record<string, number>;
   failedDbs: string[];
+  /** rows tried by url search / linked by it */
+  searched: number;
+  searchHits: number;
   /** per database: export column -> first error (column came back empty) */
   columnErrors: Record<string, Record<string, string>>;
 }
@@ -177,6 +201,7 @@ export function formatResolve(r: ResolveReport): string[] {
     `unresolved (left as is): ${r.unresolved}`,
     `records with url: ${Object.values(r.urlByDb).reduce((a, b) => a + b, 0)} (${kv(r.urlByDb)})`,
     `records with url msgid: ${Object.values(r.msgidByDb).reduce((a, b) => a + b, 0)} (${kv(r.msgidByDb)})`,
+    `url search: ${r.searched} rows searched, ${r.searchHits} found`,
     ...Object.entries(r.columnErrors).flatMap(([db, c]) => Object.entries(c).map(([k, e]) => `column ${k} failed for ${db}: ${e}`)),
     ...(r.failedDbs.length ? [`databases that failed to export: ${r.failedDbs.join(", ")}`] : []),
     ...(r.executed ? [] : ["DRY-RUN: nothing written; re-run with --execute."]),
@@ -198,16 +223,13 @@ export async function resolveDtLinks(
   const columnErrors: Record<string, Record<string, string>> = {};
   for (const n of names) {
     try {
-      const run = (script: string): string => executor.run(script, { timeoutMs: 30 * 60_000 }).stdout.trim();
-      const total = Number(JSON.parse(run(dtCountScript(n)) || "0"));
+      const cols = JSON.parse(executor.run(dtExportScript(n), { timeoutMs: 30 * 60_000 }).stdout.trim() || "null") as DtCols | null;
       let urls = 0, msgids = 0;
-      for (let at = 0; at < total; at += DT_CHUNK) {
-        const cols = JSON.parse(run(dtExportScript(n, at, Math.min(total, at + DT_CHUNK))) || "null") as DtCols | null;
-        if (!cols) continue;
+      if (cols) {
         for (const [k, msg] of Object.entries(cols.errors ?? {})) (columnErrors[n] ??= {})[k] ??= msg;
         const recs = zipDt(n, cols);
-        urls += recs.filter((r) => r.url).length;
-        msgids += recs.filter((r) => messageIdFromUrl(r.url)).length;
+        urls = recs.filter((r) => r.url).length;
+        msgids = recs.filter((r) => messageIdFromUrl(r.url)).length;
         idx.add(recs);
       }
       urlByDb[n] = urls;
@@ -218,7 +240,9 @@ export async function resolveDtLinks(
       o.log?.(`resolve-dt: ${n}: export failed, skipped: ${String((e as Error).message ?? e).slice(0, 160)}`);
     }
   }
-  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs, columnErrors };
+  const rep: ResolveReport = { executed: o.execute, candidates: 0, resolved: 0, unresolved: 0, byHow: {}, byDb: {}, urlByDb, msgidByDb, failedDbs, columnErrors, searched: 0, searchHits: 0 };
+  const misses: MailRecord[] = [];
+  const stamp = now().toISOString();
   let after = "";
   for (;;) {
     const page = await store.unlinkedPage(after, 1000);
@@ -229,7 +253,7 @@ export async function resolveDtLinks(
     for (const m of page) {
       rep.candidates++;
       const hit = idx.match(m);
-      if (!hit) { rep.unresolved++; continue; }
+      if (!hit) { misses.push(m); continue; }
       rep.resolved++;
       rep.byHow[hit.how] = (rep.byHow[hit.how] ?? 0) + 1;
       rep.byDb[hit.rec.db] = (rep.byDb[hit.rec.db] ?? 0) + 1;
@@ -237,6 +261,32 @@ export async function resolveDtLinks(
     }
     if (o.execute && links.length) await store.setDtLinks(links);
   }
+  // per-row DEVONthink url search for what the in-memory matcher missed
+  const searchDbs = names.filter((n) => mailDb(n) && !failedDbs.includes(n));
+  const ids = [...new Set(misses.map((m) => stripBrackets(m.id)).filter(Boolean))];
+  const found = new Map<string, DtSearchHit>();
+  if (searchDbs.length) {
+    for (let i = 0; i < ids.length; i += SEARCH_BATCH) {
+      try {
+        const res = JSON.parse(executor.run(dtSearchScript(ids.slice(i, i + SEARCH_BATCH), searchDbs), { timeoutMs: 30 * 60_000 }).stdout.trim() || "{}") as Record<string, DtSearchHit>;
+        for (const [k, h] of Object.entries(res)) if (h?.uuid) found.set(k, h);
+      } catch (e) {
+        o.log?.(`resolve-dt: url search batch ${i / SEARCH_BATCH} failed: ${String((e as Error).message ?? e).slice(0, 160)}`);
+      }
+      o.log?.(`resolve-dt: url search ${Math.min(ids.length, i + SEARCH_BATCH)}/${ids.length}, ${found.size} found`);
+    }
+    rep.searched = ids.length;
+  }
+  const links: DtLink[] = [];
+  for (const m of misses) {
+    const h = found.get(stripBrackets(m.id));
+    if (!h) { rep.unresolved++; continue; }
+    rep.resolved++; rep.searchHits++;
+    rep.byHow["url-search"] = (rep.byHow["url-search"] ?? 0) + 1;
+    rep.byDb[h.database] = (rep.byDb[h.database] ?? 0) + 1;
+    links.push({ id: m.id, db: h.database, dtUuid: h.uuid, dtDatabase: h.database, dtPath: h.path, dtLocation: h.location, at: stamp });
+  }
+  if (o.execute && links.length) await store.setDtLinks(links);
   return rep;
 }
 
