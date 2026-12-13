@@ -8,6 +8,7 @@
  *   serve    Start the in-process MCP server (default)
  *   setup    Interactive first-time setup — configures ~/.claude.json
  *   mail-migrate  Migrate the rolodex mail index (dry-run unless --execute)
+ *   mail-sync    Incremental mail index sync (executes by default; --dry-run to count only)
  *   version  Print the version
  */
 
@@ -64,6 +65,12 @@ async function main(): Promise<void> {
       break;
     }
 
+    case "mail-sync": {
+      const { runSyncCli } = await import("./mail/sync-cli.js");
+      process.exit(await runSyncCli(process.argv.slice(3)));
+      break;
+    }
+
     case "mail-migrate": {
       const { runMigrateCli } = await import("./mail/migrate-rolodex.js");
       process.exit(await runMigrateCli(process.argv.slice(3)));
@@ -101,6 +108,7 @@ async function main(): Promise<void> {
           "  serve    Start the MCP server (default if no command given)",
           "  setup    Interactive first-time setup — configures ~/.claude.json",
           "  mail-migrate  Copy the rolodex mail index into Devon (dry-run unless --execute)",
+          "  mail-sync    Incremental mail index sync (executes by default; --dry-run to count only)",
           "  mail-repair-db  Set db from dt_database where db is a hex shard (dry-run unless --execute)",
           "  mail-resolve-dt  Link index rows without DEVONthink record (empty dt_uuid) to their record (dry-run unless --execute)",
           "  version  Print the version",

@@ -8,3 +8,4 @@ Tests are governed: a test file stays only with evidence. (a) a real product bug
 | src/mail/pg-store.test.ts | a | Postgres backend test, skipped unless DEVON_TEST_PG_URL set (explicitly requested) |
 | src/mail/storage-setup.test.ts | b | installer storage step: an existing container is started, never recreated or removed; credentials stay masked in the transcript; SQLite and Postgres paths both covered |
 | src/mail/resolve-dt.test.ts | a | mail-resolve-dt matcher cases: bracketed uuid, colon/dash, AW/Re prefixes, added +4d |
+| src/mail/sync-cli.test.ts | a | mail-sync CLI: arg parsing, execute+incremental syncMail call, lock overlap guard |
