@@ -93,6 +93,22 @@ export class PgMailStore implements MailStore {
     await this.q("CREATE TABLE IF NOT EXISTS mail_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)");
     const n = Number((await this.q("SELECT COUNT(*) AS n FROM (SELECT 1 FROM mail_chunk LIMIT 50001) s")).rows[0].n);
     if (n <= 50_000) await this.ensureIndexes();
+    await this.ensureAddressIndexes();
+  }
+
+  /** Indexes behind mail_by_address / person / company filters: lower(from_addr) btree and trigram GIN on lower(to_json), lower(cc_json) (seq scan of 700k+ rows took >1 min under load). Built once, idempotent; failures never block start. */
+  async ensureAddressIndexes(): Promise<void> {
+    try {
+      const have = await this.q("SELECT indexname FROM pg_indexes WHERE schemaname = $1 AND tablename = 'mail' AND indexname IN ('mail_from_lower','mail_to_trgm','mail_cc_trgm')", [this.schema]);
+      if (have.rows.length >= 3) return;
+      await this.withLongClient(async (c) => {
+        await c.query("SET maintenance_work_mem = '256MB'");
+        await c.query("CREATE INDEX IF NOT EXISTS mail_from_lower ON mail (lower(from_addr))");
+        try { await c.query("CREATE EXTENSION IF NOT EXISTS pg_trgm"); } catch { return; }
+        await c.query("CREATE INDEX IF NOT EXISTS mail_to_trgm ON mail USING gin (lower(to_json) gin_trgm_ops)");
+        await c.query("CREATE INDEX IF NOT EXISTS mail_cc_trgm ON mail USING gin (lower(cc_json) gin_trgm_ops)");
+      });
+    } catch { /* lookups still work, just slower */ }
   }
 
   /** Build HNSW + partial NULL-emb + GIN keyword indexes (idempotent). init() calls this only for small tables; large ones: `devon mail-index vec-index`. */
