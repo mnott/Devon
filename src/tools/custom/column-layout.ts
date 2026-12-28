@@ -13,8 +13,46 @@ import {
   parsePlistBuddyDict,
   getPlistKeysByPrefix,
   copyPlistKeys,
+  assertValidName,
 } from "../../shared/plist/reader.js";
 import type { McpTool } from "../../jxa/types.js";
+
+/** Canonical UUID format (8-4-4-4-12 hex digits). */
+const UUID_RE = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
+/**
+ * Validate externally supplied tool arguments before anything is read or
+ * written. Names must be usable plist key parts; UUIDs must be UUID-shaped.
+ * Throws a clear Error on the first invalid value.
+ */
+function validateArgs(args: {
+  name?: unknown;
+  uuid?: unknown;
+  sourceName?: unknown;
+  targetName?: unknown;
+  sourceUuid?: unknown;
+  targetUuid?: unknown;
+}): void {
+  for (const [key, label] of [
+    ["name", "name"],
+    ["uuid", "uuid"],
+    ["sourceName", "sourceName"],
+    ["targetName", "targetName"],
+  ] as const) {
+    const value = args[key];
+    if (typeof value === "string") assertValidName(value, label);
+  }
+  for (const [key, label] of [
+    ["uuid", "uuid"],
+    ["sourceUuid", "sourceUuid"],
+    ["targetUuid", "targetUuid"],
+  ] as const) {
+    const value = args[key];
+    if (typeof value === "string" && !UUID_RE.test(value)) {
+      throw new Error(`${label} is not a valid UUID (expected 8-4-4-4-12 hex digits): ${JSON.stringify(value.slice(0, 64))}`);
+    }
+  }
+}
 
 const PLIST_PATH = join(
   homedir(),
@@ -100,6 +138,12 @@ const getColumnLayout = async (args: Record<string, unknown>): Promise<unknown> 
 
   if (!name || typeof name !== "string") {
     return { success: false, error: "name parameter is required" };
+  }
+
+  try {
+    validateArgs(args);
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   const exactResult = readLayoutForName(name);
@@ -203,6 +247,12 @@ const copyColumnLayout = async (args: Record<string, unknown>): Promise<CopyColu
   }
   if (!targetName || typeof targetName !== "string") {
     return { success: false, error: "targetName parameter is required" };
+  }
+
+  try {
+    validateArgs(args);
+  } catch (err) {
+    return { success: false, error: err instanceof Error ? err.message : String(err) };
   }
 
   let resolvedSourceKey: string | null = null;

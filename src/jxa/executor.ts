@@ -5,8 +5,7 @@
  * and an OsascriptExecutor implementation that shells out to osascript.
  */
 
-import { execSync } from "node:child_process";
-import { shellQuote } from "./escape.js";
+import { execFileSync } from "node:child_process";
 
 /** Result from executing a JXA script */
 export interface JxaResult {
@@ -40,8 +39,9 @@ export class OsascriptExecutor implements JxaExecutor {
 
   run(script: string, opts?: { timeoutMs?: number }): JxaResult {
     try {
-      const stdout = execSync(
-        `osascript -l JavaScript -e ${shellQuote(script)}`,
+      const stdout = execFileSync(
+        "osascript",
+        ["-l", "JavaScript", "-e", script],
         {
           encoding: "utf-8",
           timeout: opts?.timeoutMs ?? this.timeout,
