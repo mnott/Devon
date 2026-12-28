@@ -5,7 +5,7 @@
  * This tool reads the plist file directly using `plutil -convert xml1`.
  */
 
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { existsSync } from "node:fs";
@@ -75,7 +75,7 @@ const listSmartGroups = async (): Promise<SmartGroupsResult> => {
 
   let xml: string;
   try {
-    xml = execSync(`plutil -convert xml1 -o - "${PLIST_PATH}"`, {
+    xml = execFileSync("plutil", ["-convert", "xml1", "-o", "-", PLIST_PATH], {
       encoding: "utf-8",
       timeout: 10000,
     });

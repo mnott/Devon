@@ -15,7 +15,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { homedir, platform } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { setupMailStorage } from "./mail/storage-setup.js";
 import { realStorageDeps } from "./mail/storage-setup-deps.js";
 
@@ -139,9 +139,10 @@ function checkDevonThinkInstalled(): { installed: boolean; path: string | null }
 
   // Try mdfind as a fallback
   try {
-    const result = execSync(
-      'mdfind "kMDItemCFBundleIdentifier == \'com.devon-technologies.think3\'" 2>/dev/null',
-      { encoding: "utf-8", timeout: 5000 }
+    const result = execFileSync(
+      "mdfind",
+      ["kMDItemCFBundleIdentifier == 'com.devon-technologies.think3'"],
+      { encoding: "utf-8", timeout: 5000, stdio: ["ignore", "pipe", "ignore"] }
     ).trim();
     if (result) {
       const firstPath = result.split("\n")[0];
